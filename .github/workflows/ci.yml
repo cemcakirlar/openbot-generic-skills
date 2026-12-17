@@ -1,0 +1,51 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Cheap default: one Linux job on every push and pull request.
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Library tests
+        run: python -m unittest discover -s tests -v
+      - name: Dokploy skill selftest
+        run: python skills/dokploy-panel-access/scripts/skill.py selftest
+
+  # Cost guard: on a private repository Windows and macOS run only on manual
+  # workflow_dispatch so pushes do not spend included Actions usage. On a public
+  # repository standard hosted runners are free for every OS, so they run on
+  # push and pull request too.
+  other-platforms:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.repository.private == false }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Library tests
+        run: python -m unittest discover -s tests -v
+      - name: Dokploy skill selftest
+        run: python skills/dokploy-panel-access/scripts/skill.py selftest

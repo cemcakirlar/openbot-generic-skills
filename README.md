@@ -1,2 +1,108 @@
 # openbot-generic-skills
-Generic OpenBot skills
+
+Generic OpenBot skills built as deterministic Python capability sets. Each
+skill wraps one capability, decides locally with Python, and calls a model only
+when interpretation or wording is actually needed.
+
+## Layout
+
+```text
+openbot-generic-skills/
+├── .github/workflows/ci.yml
+├── lib/openbot_skillkit/            # shared library, concept per module
+│   ├── paths.py                     # shared config tree and skill folders
+│   ├── files.py                     # atomic UTF-8 writes, guarded chmod, safe rmtree
+│   ├── console.py                   # CLI parser, exit codes, ASCII-safe JSON output
+│   ├── config.py                    # read/save skill config and ownership manifest
+│   ├── env.py                       # environment and OpenBot vault key lookup
+│   ├── setup.py                     # common setup protocol
+│   ├── gates.py                     # deterministic decision gates and state
+│   ├── scratch.py                   # per-skill scratch folders and CLI
+│   ├── net.py                       # stdlib HTTP/JSON client with redirect refusal
+│   ├── sqlite_ro.py                 # read-only SQLite through Path.as_uri()
+│   ├── uninstall.py                 # safe per-skill data folder removal
+│   └── integrations/dokploy.py      # Dokploy panel API client
+├── skills/dokploy-panel-access/     # pilot skill
+│   ├── SKILL.md
+│   ├── config.example.json
+│   ├── references/api.md
+│   └── scripts/skill.py, selftest.py
+└── tests/test_skillkit.py           # library tests run on all platforms
+```
+
+## Common command contract
+
+Every skill exposes one entry point with the same core commands and exit codes
+(`0` ok, `1` error, `2` setup or answer needed, `3` verification mismatch).
+
+| Command | Purpose |
+| --- | --- |
+| `describe` | JSON signature: name, version, commands, config and secret contract. |
+| `setup` | Validate inputs, save config and manifest, report readiness; idempotent. |
+| `status` | Read-only readiness check, including a live read-only call where applicable. |
+| `gate` | Deterministic routine decision; last line `{"wakeAgent": bool, "reason": "..."}`; `--status` does not write state. |
+| capability commands | At least one query or action command; actions support `--dry-run`. |
+| `verify` | Re-read the result or connection; `0` verified, `3` mismatch. |
+| `uninstall` | Dry run lists the skill's data folder; `--yes` removes only that folder. |
+| `selftest` | Offline end-to-end test with temporary paths and a local fake server. |
+
+Modules are grouped by concept and boundary, not by query/action folders. The
+query/action distinction stays in function names: `load`/`save`,
+`read_state`/`write_state`, `get`/`post`, `inspect`/`uninstall`.
+
+## Cross-platform rules
+
+`lib/openbot_skillkit` uses only the Python standard library and supports Linux,
+macOS and Windows:
+
+- Locations come from `pathlib`, `tempfile` and the shared root argument or
+  `OPENBOT_SKILLS_HOME`; no POSIX-only paths.
+- Text files are read and written as UTF-8 with LF newlines. JSON written to the
+  console is ASCII-safe, and UTF-8 stdin is decoded through the binary buffer so
+  piped payloads survive Windows code pages.
+- Writes are atomic via a same-directory temporary file and `os.replace`.
+- `chmod` is best-effort on POSIX and skipped on Windows.
+- Directory removal clears read-only entries on Windows; uninstall refuses
+  symlinks and escaping paths.
+- Subprocesses use `sys.executable` and argument lists, never `shell=True`.
+- Read-only SQLite connections use `Path.as_uri()` plus `?mode=ro`, handling
+  spaces, Unicode and Windows drive letters.
+- Uninstall and scratch guards use resolved-path containment checks.
+
+## Pilot: dokploy-panel-access
+
+See [skills/dokploy-panel-access/SKILL.md](skills/dokploy-panel-access/SKILL.md)
+for the full command guide and [references/api.md](skills/dokploy-panel-access/references/api.md)
+for the endpoint map. Highlights:
+
+- Config keys: `panel_url` and `api_key_env` (default `DOKPLOY_API_KEY`). The key
+  value is never stored in config or printed.
+- Key lookup checks the environment variable first, then `OPENBOT_VAULT_DIR`,
+  then the single matching entry under `~/.config/OpenBot/agent-api-keys/.vault/*/`.
+  Multiple matches are reported as ambiguous.
+- Setup never passes silently: it reports whether the key came from the
+  environment or vault, and exits 2 with `ASK:` when the key is missing.
+- `status` and `verify` call only `project.all` (read-only); `post` supports
+  `--dry-run`, which prints field names only.
+- `uninstall` touches only `<Shared>/openbot-config/skills/dokploy-panel-access/`.
+
+## Tests
+
+Run locally from the repository root:
+
+```bash
+python3 -m unittest discover -s tests -v
+python3 skills/dokploy-panel-access/scripts/skill.py selftest
+```
+
+Both suites are offline. They create temporary shared roots, strip real Dokploy
+environment variables, point vault lookup at a temporary folder, and use a fake
+HTTP server on `127.0.0.1` with a fake key.
+
+## CI and billing
+
+`.github/workflows/ci.yml` runs one Linux job on pushes and pull requests. The
+Windows and macOS jobs run automatically on a public repository, where standard
+GitHub-hosted runners are free for every operating system. On a private
+repository they run only on manual `workflow_dispatch` so pushes do not spend
+included Actions compute usage by accident.

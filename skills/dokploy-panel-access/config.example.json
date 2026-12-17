@@ -1,0 +1,4 @@
+{
+  "panel_url": "https://dokploy.example.com",
+  "api_key_env": "DOKPLOY_API_KEY"
+}
