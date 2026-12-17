@@ -3,8 +3,9 @@
 This repository is the source of truth for OpenBot's generic capability skills
 and their shared Python library, `openbot_skillkit`. The repository itself
 works like a skill collection with the standard entry point `bootstrap.py`:
-it handles repository setup, status, gate, verify, catalog, install-guide,
-refresh-guide, uninstall and selftest through `lib/openbot_skillkit`.
+it handles repository setup, status, gate, doctor, verify, catalog,
+install-guide, refresh-guide, uninstall and selftest through
+`lib/openbot_skillkit` and `doctor.py`.
 Individual skills keep their own `SKILL.md`; this file starts the
 repository-level workflow.
 
@@ -57,12 +58,19 @@ python3 bootstrap.py
   owner explicitly names a skill and asks for it. `bootstrap.py` never installs
   skills.
 - Repository commands follow the same contract as skills: `describe`, `setup`
-  (default), `status`, `gate`, `catalog`, `install-guide`, `refresh-guide`,
-  `verify`, `uninstall`, `selftest`. Use `--json` on commands that support it
-  for machine-readable output.
+  (default), `status`, `gate`, `doctor`, `catalog`, `install-guide`,
+  `refresh-guide`, `verify`, `uninstall`, `selftest`. Use `--json` on commands
+  that support it for machine-readable output.
 - `python3 bootstrap.py status` is read-only and reports the shared install,
   repo setup state and catalog. `verify` exits `3` when the host copy is
   missing or out of date. `gate` prints the deterministic `wakeAgent` decision.
+  `doctor` is the read-only genericness and portability gate: it scans
+  tracked and untracked non-ignored files for concrete repository URLs, emails,
+  absolute host paths, OS-only shell snippets, secrets, private addresses,
+  OpenBot identifiers and leaked host config values; placeholders such as
+  `<repo-url>`, `<Shared>`, `example.test` and `127.0.0.1` pass. It exits `1`
+  on findings or broken fixtures in `tests/doctor.fixtures` and never echoes
+  matched secret values.
   `uninstall` removes only the repo skill's managed data folder, not the host
   shared library or installed skill copies. For a full cleanup, remove
   installed skill copies before deleting the shared library manually.
@@ -174,11 +182,19 @@ library, run `bootstrap.py` so installed skill copies use the new shared copy.
 ```bash
 python3 -m unittest discover -s tests -v
 python3 skills/dokploy-panel-access/scripts/skill.py selftest
+python3 bootstrap.py doctor
 ```
 
+  `doctor` checks the repository itself for owner-specific or host-specific
+  data. Add a positive (`expect  v`) and a negative (`expect  x`) sample to
+  `tests/doctor.fixtures` whenever you add a new rule, and update
+  `tests/test_doctor.py`.
+
 - CI is manual-only so pushes stay fast. Run `gh workflow run ci.yml` (or use
-  the Actions tab) for significant changes such as library, bootstrap, skill
-  script, test or workflow edits, then check the result.
+  the Actions tab) for significant changes such as library, bootstrap, doctor,
+  skill script, test or workflow edits, then check the result. The workflow
+  runs library tests, the Dokploy skill selftest and `bootstrap.py doctor` on
+  Linux, Windows and macOS.
 - New skills follow the common command contract in `README.md`, include
   `scripts/skillkit_bootstrap.py` so installed copies can find the shared
   library, and set an integer `order` in `SKILL.md` frontmatter for the

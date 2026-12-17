@@ -31,12 +31,13 @@ Run every command from the repository root with `python3 bootstrap.py <command>`
 | `setup [--shared-root PATH] [--repo-url URL] [--repo-path PATH] [--json]` | action | Install or update only the shared library, write this repo skill's host config and manifest (recording `repo_url` and `repo_path` when detected or passed), and print the readiness report. Exit 0 ready, 2 shared folder or answer needed, 1 error. |
 | `status [--shared-root PATH] [--json]` | query | Read-only check of the shared install, repo setup state and skill catalog. Exit 0 ready, 2 setup or update needed, 1 invalid install. |
 | `gate [--force] [--status] [--shared-root PATH]` | decision | Deterministic routine gate. Last line is JSON `{"wakeAgent": true|false, "reason": "..."}`. Wakes on missing or stale setup, changed repo files or `--force`; `--status` does not write state. |
+| `doctor [--shared-root PATH] [--json]` | query | Read-only genericness and portability gate. Flags concrete repository URLs/remotes, personal emails, absolute host paths, OS-only shell snippets, secrets, private addresses, OpenBot identifiers and leaked host config values; placeholders and example.test domains pass. Exit 0 clean, 1 findings or broken fixtures. |
 | `catalog [--json]` | query | List skills in this repo with functions and recommended install order. |
 | `install-guide [SLUG] [--json]` | query | Print the exact OpenBot local skill tool steps and workspace-relative `sourcePath` for installing a skill. Never copies files. |
 | `refresh-guide [SLUG] [--json]` | query | Print the pull, bootstrap and OpenBot local skill tool steps to refresh an installed skill from this repo. Never copies files. |
 | `verify [--shared-root PATH] [--json]` | query | Re-read the shared install and repo setup. Exit 0 verified, 3 mismatch. |
 | `uninstall [--dry-run | --yes] [--shared-root PATH] [--json]` | action | Dry run lists this repo skill's managed data folder; `--yes` removes only `<Shared>/openbot-config/skills/openbot-generic-skills/`. The host shared library and installed skill copies stay untouched. |
-| `selftest` | test | Run the offline library tests and every skill's offline selftest. Exit 0 passed, 1 failed. |
+| `selftest` | test | Run the offline library tests, every skill's offline selftest and the doctor gate. Exit 0 passed, 1 failed. |
 
 Exit codes: 0 success or ready, 1 error or failed check, 2 setup or answer
 needed, 3 verification mismatch.
@@ -52,6 +53,25 @@ prints the status report including `repo url` and `repo path`. Relay that report
 to the owner and stop. Do not install any skill until the owner names one and
 asks for it. Use `--repo-url` or `--repo-path` with `setup` to override the
 detected values; the repository source contains no owner-specific addresses.
+
+## Checking repository genericness
+
+Before pushing a change to this public repository, run:
+
+```bash
+python3 bootstrap.py doctor
+```
+
+It scans the working tree files that git does not ignore for host-specific
+data and fails with exit `1` on any finding or broken fixture case in
+`tests/doctor.fixtures`. Keep repository files generic: use `<repo-url>`,
+`<Shared>`, `example.test` domains and relative or `~` paths. Host-specific
+repository details belong only in the host config at
+`<Shared>/openbot-config/skills/openbot-generic-skills/config.json`; when that
+config exists, `doctor` also fails if its `repo_url` (or a non-default
+`repo_path`) appears in repository files. The gate is read-only and works in
+CI without host config. See [README.md](README.md#genericness-gate-doctor) for
+the full rule list.
 
 ## Installing a skill through OpenBot
 

@@ -13,6 +13,7 @@ Run from a clone of openbot-generic-skills:
     python3 bootstrap.py install-guide <slug> --json
     python3 bootstrap.py refresh-guide <slug> --json
     python3 bootstrap.py verify
+    python3 bootstrap.py doctor
     python3 bootstrap.py gate [--status] [--force]
     python3 bootstrap.py uninstall [--dry-run | --yes]
     python3 bootstrap.py selftest
@@ -86,6 +87,8 @@ except Exception as exc:  # broken or incomplete checkout lib/
         f"shared library source in this checkout could not be imported ({exc})",
     )
 
+import doctor as doctor_mod  # noqa: E402
+
 
 SLUG = "openbot-generic-skills"
 VERSION = "1.0.0"
@@ -99,6 +102,7 @@ COMMANDS = {
     "setup": "install or update only the shared library, record repo state and report readiness",
     "status": "read-only readiness check with library, setup state and skill catalog",
     "gate": "deterministic wake decision: missing or stale setup or changed repo state",
+    "doctor": "genericness and portability gate for repository files and host config leakage",
     "catalog": "list skills in this repo with functions and recommended install order",
     "install-guide": "print the OpenBot local skill tool steps for a repo skill without copying files",
     "refresh-guide": "print the pull, bootstrap and OpenBot local skill tool steps to refresh an installed repo skill",
@@ -117,6 +121,7 @@ KNOWN_COMMANDS = (
     "setup",
     "status",
     "gate",
+    "doctor",
     "catalog",
     "install-guide",
     "refresh-guide",
@@ -1026,6 +1031,13 @@ def cmd_gate(args: Any) -> int:
     return console.EXIT_OK
 
 
+def cmd_doctor(args: Any) -> int:
+    repo_config = _stored_repo_config(getattr(args, "shared_root", None))
+    payload = doctor_mod.check_repository(REPO_ROOT, repo_config=repo_config)
+    console.emit(args.json, payload, doctor_mod.render_text(payload))
+    return console.EXIT_OK if payload["ok"] else console.EXIT_ERROR
+
+
 def cmd_verify(args: Any) -> int:
     try:
         paths.shared_root(args.shared_root)
@@ -1102,6 +1114,7 @@ def cmd_selftest(_args: Any) -> int:
         script = REPO_ROOT / item["path"] / "scripts" / "skill.py"
         if script.is_file():
             commands.append([sys.executable, str(script), "selftest"])
+    commands.append([sys.executable, str(REPO_ROOT / "bootstrap.py"), "doctor"])
     for command in commands:
         proc = subprocess.run(command, cwd=str(REPO_ROOT), env=env)
         if proc.returncode != 0:
@@ -1156,6 +1169,10 @@ def build_parser() -> console.Parser:
     )
     child.add_argument("--shared-root", help="the host's Shared folder holding openbot-config")
     child.set_defaults(func=cmd_gate)
+
+    child = sub.add_parser("doctor", help=COMMANDS["doctor"])
+    _add_shared_args(child)
+    child.set_defaults(func=cmd_doctor)
 
     child = sub.add_parser("catalog", help=COMMANDS["catalog"])
     child.add_argument("--json", action="store_true")

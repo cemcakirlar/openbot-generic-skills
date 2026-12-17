@@ -10,7 +10,8 @@ when interpretation or wording is actually needed.
 openbot-generic-skills/
 ├── AGENTS.md                        # agent entry point: run bootstrap, report, stop
 ├── SKILL.md                         # repository skill signature and command guide
-├── bootstrap.py                     # repo entry point: setup/status/catalog/gate/verify...
+├── bootstrap.py                     # repo entry point: setup/status/catalog/gate/doctor/verify...
+├── doctor.py                        # genericness and portability gate for repository files
 ├── pyrefly.toml                     # Pyrefly navigation only (diagnostics off)
 ├── pyrightconfig.json               # Pylance/Pyright type checking off
 ├── .github/workflows/ci.yml
@@ -33,7 +34,7 @@ openbot-generic-skills/
 │   ├── config.example.json
 │   ├── references/api.md
 │   └── scripts/skill.py, selftest.py, skillkit_bootstrap.py
-└── tests/test_skillkit.py           # library tests run on all platforms
+└── tests/                           # library, doctor tests and gate fixtures on all platforms
 ```
 
 ## Common command contract
@@ -128,6 +129,7 @@ python3 bootstrap.py status --json   # readiness, setup state and catalog
 python3 bootstrap.py catalog --json  # skills, functions and install order
 python3 bootstrap.py install-guide dokploy-panel-access --json
 python3 bootstrap.py refresh-guide dokploy-panel-access --json
+python3 bootstrap.py doctor          # genericness gate: 0 clean, 1 findings
 python3 bootstrap.py verify          # 0 verified, 3 mismatch
 python3 bootstrap.py gate [--status] [--force]
 python3 bootstrap.py uninstall [--dry-run | --yes]
@@ -151,6 +153,39 @@ The host shared library at `<Shared>/openbot-skillkit/` and any installed skill
 copies under `.agents/skills/` or `.claude/skills/` stay untouched. For a full
 cleanup, remove installed skill copies first, then the shared library; deleting
 the shared library first breaks installed skills until bootstrap runs again.
+
+## Genericness gate (`doctor`)
+
+`python3 bootstrap.py doctor` checks the working tree files that git does not
+ignore (tracked and untracked non-ignored files) and fails with exit `1` when
+it finds host-specific data that does not belong in a generic public
+repository:
+
+- concrete repository URLs or git remotes on code hosting domains, in
+  `git clone` commands, or ending in `.git`, and URLs with embedded credentials
+- personal email addresses
+- absolute, temp, Windows, UNC and legacy per-user paths
+- POSIX-only shell snippets such as `chmod 600`, `export NAME=` or `nohup`
+- token, API key, private key and inline credential patterns
+- private network and tailnet addresses
+- UUIDs and agent, chat, session or local-skill identifiers
+- values from the host config's `repo_url` (and a non-default `repo_path`)
+  leaking into repository files
+
+Placeholders such as `<repo-url>`, `<Shared>`, `<Shared path>`,
+`developer/openbot-generic-skills`, reserved example domains (`example.com`,
+`example.test`, `.example`) and loopback addresses (`127.0.0.1`, `localhost`)
+pass. Public documentation URLs outside code hosting domains are allowed. The
+gate never hardcodes an owner name or repository URL; host config values are
+read at runtime when available, otherwise the leak check is reported as
+skipped. Findings never echo matched secret values.
+
+The gate proves itself against `tests/doctor.fixtures`: every `expect  v`
+sample must pass and every `expect  x` sample must be flagged. A missing or
+broken fixture suite fails the gate. `tests/test_doctor.py` also verifies
+rule coverage and host config leakage. The command is read-only, works without
+host config (for example in CI), and scans `doctor.py` and the tests themselves
+as well. `bootstrap.py selftest` and the manual CI workflow both run it.
 
 ## Shared library on the host
 
@@ -231,9 +266,10 @@ Run locally from the repository root:
 ```bash
 python3 -m unittest discover -s tests -v
 python3 skills/dokploy-panel-access/scripts/skill.py selftest
+python3 bootstrap.py doctor
 ```
 
-Both suites are offline. They create temporary shared roots, strip real Dokploy
+All checks are offline. They create temporary shared roots, strip real Dokploy
 and OpenBot environment variables, point vault lookup at a temporary folder, use
 a fake HTTP server on `127.0.0.1` with a fake key, and install the shared
 library into temporary host trees. They also cover the repository entry point
@@ -241,7 +277,8 @@ library into temporary host trees. They also cover the repository entry point
 keeping skill copies untouched), copy the skill outside the repository to prove
 that host-installed skills resolve the shared package, ask for `bootstrap.py`
 when it is missing, reject an invalid override, and reject an incompatible
-`SKILLKIT_API`.
+`SKILLKIT_API`. `tests/test_doctor.py` and `tests/doctor.fixtures` prove that
+the genericness gate catches each forbidden pattern and accepts placeholders.
 
 ## CI
 
@@ -253,7 +290,9 @@ from the Actions tab or with:
 gh workflow run ci.yml
 ```
 
-The run covers Linux, Windows and macOS. On a public repository standard
-GitHub-hosted runners are free for every operating system; on a private
+It runs the library tests, the Dokploy skill selftest and
+`python bootstrap.py doctor` on Linux, Windows and macOS. On a public
+repository standard GitHub-hosted runners are free for every operating system;
+on a private
 repository the manual trigger avoids spending included Actions compute usage on
 routine pushes.

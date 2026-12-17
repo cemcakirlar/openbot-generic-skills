@@ -1104,6 +1104,7 @@ class InstallTests(unittest.TestCase):
                 "setup",
                 "status",
                 "gate",
+                "doctor",
                 "catalog",
                 "install-guide",
                 "refresh-guide",
@@ -1117,6 +1118,21 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(described["install_guidance"]["method"], "openbot-local-skill-tools")
         self.assertEqual(described["skillkit"]["source"], "repo")
         self.assertEqual(described["skillkit"]["api"], 1)
+
+        proc = run("doctor", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        doctor_payload = json.loads(proc.stdout)
+        self.assertTrue(doctor_payload["ok"])
+        self.assertEqual(doctor_payload["status"], "clean")
+        self.assertGreater(doctor_payload["files_checked"], 0)
+        self.assertGreater(doctor_payload["fixtures_checked"], 0)
+        self.assertEqual(doctor_payload["findings"], [])
+        self.assertEqual(doctor_payload["fixture_failures"], [])
+        self.assertIn("clean:", doctor_payload["summary"])
+
+        proc = run("doctor")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("clean:", proc.stdout)
 
         proc = run("catalog", "--json")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -1174,6 +1190,17 @@ class InstallTests(unittest.TestCase):
         saved = json.loads(config_file.read_text(encoding="utf-8"))
         self.assertEqual(saved["repo_url"], fake_repo_url)
         self.assertEqual(saved["repo_path"], "developer/openbot-generic-skills")
+
+        proc = run("doctor", "--shared-root", shared, "--json")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        leak_payload = json.loads(proc.stdout)
+        self.assertFalse(leak_payload["ok"])
+        self.assertEqual(leak_payload["status"], "failed")
+        self.assertTrue(leak_payload["host_config_checked"])
+        self.assertIn(
+            "host_config_leak",
+            {item["rule"] for item in leak_payload["findings"]},
+        )
 
         proc = run(
             "setup",

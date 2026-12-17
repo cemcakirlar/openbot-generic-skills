@@ -22,6 +22,8 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Dokploy skill selftest
         run: python skills/dokploy-panel-access/scripts/skill.py selftest
+      - name: Genericness gate
+        run: python bootstrap.py doctor
 
   other-platforms:
     strategy:
@@ -39,3 +41,5 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Dokploy skill selftest
         run: python skills/dokploy-panel-access/scripts/skill.py selftest
+      - name: Genericness gate
+        run: python bootstrap.py doctor

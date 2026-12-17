@@ -1,0 +1,73 @@
+# Each non-comment line is one sample for doctor.py.
+# expect  v  <text>  must pass without any finding
+# expect  x  <text>  must be flagged by at least one rule
+
+# Placeholders, relative paths and reserved example destinations pass
+expect  v  git clone <repo-url> developer/openbot-generic-skills
+expect  v  python3 bootstrap.py --shared-root <Shared path>
+expect  v  python3 bootstrap.py --shared-root /path/to/Shared
+expect  v  skills/dokploy-panel-access/scripts/skill.py
+expect  v  ~/.config/OpenBot/agent-api-keys/.vault
+expect  v  https://dokploy.example.com
+expect  v  https://example.com
+expect  v  https://docs.dokploy.com/docs
+expect  v  https://git.example.test/team/openbot-generic-skills.git
+expect  v  http://127.0.0.1:8080/status
+expect  v  http://localhost:8080/status
+expect  v  user@example.test
+expect  v  <email>
+expect  v  api_key_env = "DOKPLOY_API_KEY"
+expect  v  secret = "sk-test-secret-value"
+expect  v  agent-1
+expect  v  #!/usr/bin/env python3
+expect  v  On Linux, chmod 600 is handled by the platform layer
+expect  v  git@example.test:team/openbot-generic-skills.git
+
+# Concrete repository URLs and remotes fail
+expect  x  https://github.com/example-org/example-repo
+expect  x  git clone https://203.0.113.10/team/repo.git
+expect  x  git@github.com:team/repo.git
+expect  x  ssh://git@203.0.113.10/team/repo.git
+expect  x  https://tools.example-corp.com/archive.git
+expect  x  https://user:pass@code.example-corp.com/panel
+
+# Personal email addresses fail
+expect  x  alice@not-example.com
+expect  x  contact: someone@mailbox.invalid-host.net
+
+# Absolute host paths, temp paths, Windows and UNC paths fail
+expect  x  /home/user/project/file.txt
+expect  x  /Users/user/project/file.txt
+expect  x  /opt/tools/run.sh
+expect  x  /var/tmp/cache/file.txt
+expect  x  /tmp/cache/file.txt
+expect  x  C:\Users\user\project
+expect  x  \\server\share\folder
+expect  x  $HOME/.config/openbot-skills/state
+expect  x  openbot-config/config/value.json
+
+# POSIX-only shell snippets fail
+expect  x  chmod 600 private.txt
+expect  x  export SERVICE_TOKEN=abc123
+expect  x  nohup python3 job.py
+expect  x  bash scripts/run.sh
+expect  x  TZ=UTC python3 job.py
+
+# Credential patterns fail
+expect  x  ghp_AAAAAAAAAAAAAAAAAAAAAAAA
+expect  x  sk-BBBBBBBBBBBBBBBBBBBBBBBB
+expect  x  AKIAAAAAAAAAAAAAAAAA
+expect  x  xoxb-1234567890-abcdefghij
+expect  x  -----BEGIN PRIVATE KEY-----
+expect  x  api_key = "AbCdEfGhIjKlMnOpQrSt"
+
+# Private network and tailnet addresses fail
+expect  x  192.168.1.20
+expect  x  10.1.2.3
+expect  x  172.16.0.5
+expect  x  100.100.1.2
+
+# Host or agent identifiers fail
+expect  x  12345678-1234-1234-1234-123456789abc
+expect  x  agent-0123456789abcdef
+expect  x  local-skill-0123456789abcdef
