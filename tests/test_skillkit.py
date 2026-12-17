@@ -1535,6 +1535,48 @@ class InstallTests(unittest.TestCase):
         with mock.patch.dict(os.environ, env, clear=True):
             self.assertEqual(repo_bootstrap._workspace_root(checkout), dot_openbot.resolve())
 
+    def test_workspace_root_ignores_account_home_when_home_env_is_isolated(self) -> None:
+        account_home = self.tmp / "real-home"
+        (account_home / ".claude").mkdir(parents=True)
+        (account_home / ".agents").mkdir()
+        repo = account_home / "Developer" / "personal" / "openbot" / "openbot-generic-skills"
+        repo.mkdir(parents=True)
+        isolated_home = self.tmp / "isolated-home"
+        isolated_home.mkdir()
+        env = {"HOME": str(isolated_home), "USERPROFILE": str(isolated_home)}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertIsNone(repo_bootstrap._workspace_root(repo))
+            self.assertEqual(
+                repo_bootstrap._repo_checkout_path(repo),
+                repo_bootstrap.REPO_WORKSPACE_PATH,
+            )
+
+    def test_workspace_root_accepts_agents_layout_weak_markers(self) -> None:
+        workspace = self.tmp / "OpenBot" / "Agents" / "agent-2"
+        (workspace / ".agents").mkdir(parents=True)
+        checkout = workspace / "checkouts" / "openbot-generic-skills"
+        checkout.mkdir(parents=True)
+        self.assertEqual(repo_bootstrap._workspace_root(checkout), workspace.resolve())
+
+    def test_home_directories_include_account_home(self) -> None:
+        isolated = self.tmp / "isolated-home"
+        isolated.mkdir()
+        env = {"HOME": str(isolated), "USERPROFILE": str(isolated)}
+        with mock.patch.dict(os.environ, env, clear=False):
+            homes = repo_bootstrap._home_directories()
+        self.assertIn(isolated.resolve(), homes)
+        if os.name == "posix":
+            import pwd
+
+            self.assertIn(
+                pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir).resolve(), homes
+            )
+        elif os.name == "nt":
+            drive = os.environ.get("HOMEDRIVE")
+            path = os.environ.get("HOMEPATH")
+            if drive and path:
+                self.assertIn(pathlib.Path(drive + path).resolve(), homes)
+
     def test_catalog_order_and_fallback_summaries(self) -> None:
         workspace = self.tmp / "AgentWorkspace"
         (workspace / ".agents").mkdir(parents=True)

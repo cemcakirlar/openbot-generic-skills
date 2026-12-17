@@ -92,7 +92,7 @@ import doctor as doctor_mod  # noqa: E402
 
 
 SLUG = "openbot-generic-skills"
-VERSION = "1.1.2"
+VERSION = "1.1.3"
 SUMMARY = (
     "Set up the shared openbot_skillkit on this host, report repository readiness "
     "with the skill catalog and recommended install order, and wait for the owner "
@@ -210,20 +210,41 @@ def _first_sentence(text: str) -> str:
     return cleaned[:best].strip()
 
 
+def _home_directories() -> set[pathlib.Path]:
+    homes: set[pathlib.Path] = set()
+    try:
+        homes.add(pathlib.Path.home().resolve())
+    except (OSError, RuntimeError):
+        pass
+    if os.name == "posix":
+        try:
+            import pwd
+
+            homes.add(pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir).resolve())
+        except (ImportError, KeyError, OSError, RuntimeError):
+            pass
+    elif os.name == "nt":
+        drive = os.environ.get("HOMEDRIVE")
+        path = os.environ.get("HOMEPATH")
+        if drive and path:
+            try:
+                homes.add(pathlib.Path(drive + path).resolve())
+            except (OSError, RuntimeError):
+                pass
+    return homes
+
+
 def _workspace_root(repo_root: str | os.PathLike[str] = REPO_ROOT) -> pathlib.Path | None:
     root = pathlib.Path(repo_root).resolve()
-    try:
-        home = pathlib.Path.home().resolve()
-    except (OSError, RuntimeError):
-        home = None
     for folder in (root, *root.parents):
         if (folder / ".openbot").is_dir():
             return folder
+    homes = _home_directories()
     for folder in (root, *root.parents):
-        if folder.name == "developer":
+        if folder.name == "developer" and folder.parent not in homes:
             return folder.parent
     for folder in (root, *root.parents):
-        if folder == home:
+        if folder in homes or folder.parent.name.casefold() != "agents":
             continue
         if (folder / ".agents").is_dir() or (folder / ".claude").is_dir():
             return folder
