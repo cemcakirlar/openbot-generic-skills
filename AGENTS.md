@@ -61,6 +61,9 @@ python3 -m unittest discover -s tests -v
 python3 skills/dokploy-panel-access/scripts/skill.py selftest
 ```
 
+- CI is manual-only so pushes stay fast. Run `gh workflow run ci.yml` (or use
+  the Actions tab) for significant changes such as library, bootstrap, skill
+  script, test or workflow edits, then check the result.
 - New skills follow the common command contract in `README.md` and include
   `scripts/skillkit_bootstrap.py` so installed copies can find the shared
   library.

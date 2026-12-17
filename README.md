@@ -140,10 +140,17 @@ repository to prove that host-installed skills resolve the shared package, ask
 for `bootstrap.py` when it is missing, reject an invalid override, and reject
 an incompatible `SKILLKIT_API`.
 
-## CI and billing
+## CI
 
-`.github/workflows/ci.yml` runs one Linux job on pushes and pull requests. The
-Windows and macOS jobs run automatically on a public repository, where standard
-GitHub-hosted runners are free for every operating system. On a private
-repository they run only on manual `workflow_dispatch` so pushes do not spend
-included Actions compute usage by accident.
+`.github/workflows/ci.yml` is manual-only so ordinary pushes stay fast. Run it
+for significant changes (shared library, bootstrap, skill scripts, tests or CI)
+from the Actions tab or with:
+
+```bash
+gh workflow run ci.yml
+```
+
+The run covers Linux, Windows and macOS. On a public repository standard
+GitHub-hosted runners are free for every operating system; on a private
+repository the manual trigger avoids spending included Actions compute usage on
+routine pushes.
