@@ -41,7 +41,11 @@ install any skill until the owner names one and asks for it.
 The shared library resolution order for installed skill copies is
 `OPENBOT_SKILLKIT_PATH`, then a repository checkout's `lib/`, then the host
 shared install. If it is missing, unreadable or API-incompatible, the skill
-prints `ASK:` with the bootstrap command and exits 2.
+prints `ASK:` (or JSON with `recovery.automatic = false`) and exits 2 with
+numbered recovery options: bootstrap from an existing clone, clone the repo
+first if missing, or point `OPENBOT_SKILLKIT_PATH` at a valid copy. The skill
+does not repair anything automatically; the owner chooses. For a full cleanup,
+remove installed skill copies before deleting the shared library manually.
 
 ## Catalog metadata
 

@@ -30,20 +30,58 @@ HERE = pathlib.Path(__file__).resolve()
 REPO_ROOT = HERE.parent
 LIB_DIR = REPO_ROOT / "lib"
 SKILLS_DIR = REPO_ROOT / "skills"
+REPO_URL = "https://github.com/cemcakirlar/openbot-generic-skills"
 if str(LIB_DIR) not in sys.path:
     sys.path.insert(0, str(LIB_DIR))
 
-from openbot_skillkit import (  # noqa: E402
-    SKILLKIT_API,
-    __version__ as SKILLKIT_VERSION,
-    config as skill_config,
-    console,
-    gates,
-    install as install_mod,
-    paths,
-    setup as setup_mod,
-    uninstall as uninstall_mod,
-)
+
+def _repo_lib_fail(status: str, problem: str) -> None:
+    options = [
+        "restore this checkout with: git checkout -- lib (or git pull)",
+        f"or clone the repository again: git clone {REPO_URL} <folder>",
+        "then from the repository root run: python3 bootstrap.py --shared-root <Shared path>",
+    ]
+    ask = (
+        f"{problem}; ask the owner to choose one recovery option "
+        "(no automatic repair was attempted): "
+        + "; ".join(f"[{index}] {option}" for index, option in enumerate(options, 1))
+    )
+    if "--json" in sys.argv[1:]:
+        console_payload = {
+            "ok": False,
+            "status": status,
+            "ask": ask,
+            "recovery": {"automatic": False, "options": options},
+        }
+        print(json.dumps(console_payload, ensure_ascii=True, indent=2))
+    else:
+        print(f"ASK: {ask}")
+    raise SystemExit(2)
+
+
+if not (LIB_DIR / "openbot_skillkit" / "__init__.py").is_file():
+    _repo_lib_fail(
+        "repo_lib_missing",
+        f"shared library source is missing from this checkout at {LIB_DIR / 'openbot_skillkit'}",
+    )
+try:
+    from openbot_skillkit import (  # noqa: E402
+        SKILLKIT_API,
+        __version__ as SKILLKIT_VERSION,
+        config as skill_config,
+        console,
+        gates,
+        install as install_mod,
+        paths,
+        setup as setup_mod,
+        uninstall as uninstall_mod,
+    )
+except Exception as exc:  # broken or incomplete checkout lib/
+    _repo_lib_fail(
+        "repo_lib_unusable",
+        f"shared library source in this checkout could not be imported ({exc})",
+    )
+
 
 SLUG = "openbot-generic-skills"
 VERSION = "1.0.0"
@@ -281,10 +319,7 @@ def _report_lines(payload: dict[str, Any]) -> list[str]:
     skillkit = payload.get("skillkit") or {}
     if skillkit.get("ok"):
         if skillkit.get("up_to_date"):
-            if skillkit.get("status") in ("installed", "updated"):
-                state = "installed"
-            else:
-                state = "up to date"
+            state = "up to date"
         else:
             state = f"{skillkit.get('status')}; run python3 bootstrap.py"
         lines.append(

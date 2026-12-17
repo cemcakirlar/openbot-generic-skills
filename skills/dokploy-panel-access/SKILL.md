@@ -25,9 +25,13 @@ repository's `AGENTS.md`).
 
 If the shared library is missing, unreadable, or has an incompatible
 `SKILLKIT_API`, the command prints `ASK:` (or a JSON payload when `--json` is
-passed) with the `bootstrap.py` command and exits `2`. `describe` includes a
-`skillkit` object with the loaded API, version, source (`override`, `repo`, or
-`host`) and path.
+passed) and exits `2` without traceback or automatic repair. The message asks
+the owner to choose one numbered recovery option: run `bootstrap.py` from an
+existing `openbot-generic-skills` clone with `--shared-root`, clone the repo
+first if the folder is missing, or point `OPENBOT_SKILLKIT_PATH` at a valid
+copy. JSON output includes `recovery: {"automatic": false, "kind": "...",
+"options": [...]}`. `describe` includes a `skillkit` object with the loaded
+API, version, source (`override`, `repo`, or `host`) and path.
 
 ## Commands
 
@@ -140,8 +144,9 @@ so the real host config and vault key are never read or changed. It covers
 setup, missing and wrong keys, status, get, post, dry run, verify, gate,
 vault lookup and uninstall. It also copies the skill into a temporary
 `OpenBot/Agents/.../.agents/skills/` tree to verify host-shared library
-resolution, the `ASK:` response when the library is missing, invalid overrides,
-and incompatible library API versions.
+resolution, the `ASK:` options when the library is missing or deleted, invalid
+overrides, broken imports, incompatible library API versions, and that no
+automatic repair is attempted.
 
 ## Done means
 

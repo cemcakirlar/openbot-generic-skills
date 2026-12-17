@@ -39,9 +39,12 @@ python3 bootstrap.py
   repo setup state and catalog. `verify` exits `3` when the host copy is
   missing or out of date. `gate` prints the deterministic `wakeAgent` decision.
   `uninstall` removes only the repo skill's managed data folder, not the host
-  shared library or installed skill copies.
+  shared library or installed skill copies. For a full cleanup, remove
+  installed skill copies before deleting the shared library manually.
 - No separate skill is needed for setup. The script uses only the Python
-  standard library and this checkout.
+  standard library and this checkout. If this checkout's own `lib/` source is
+  missing or broken, `bootstrap.py` prints `ASK:` (or JSON with `--json`) with
+  recovery options and exits `2` without changing anything.
 
 ## How installed skills find the library
 
@@ -54,9 +57,11 @@ OpenBot copies only a skill's own folder into `.agents/skills/<slug>/` and
 3. `<Shared>/openbot-skillkit/lib/` installed by `bootstrap.py`.
 
 If the library is missing, unusable, or its `SKILLKIT_API` does not match the
-skill, the skill prints `ASK:` with the install command and exits `2` instead
-of failing with an import traceback. After changing the library, run
-`bootstrap.py` so installed skill copies use the new shared copy.
+skill, the skill prints `ASK:` with numbered recovery options and exits `2`
+instead of failing with an import traceback. No automatic repair is attempted:
+it asks the owner to run bootstrap from an existing clone, clone the repo first
+if needed, or set `OPENBOT_SKILLKIT_PATH` to a valid copy. After changing the
+library, run `bootstrap.py` so installed skill copies use the new shared copy.
 
 ## Editing rules
 

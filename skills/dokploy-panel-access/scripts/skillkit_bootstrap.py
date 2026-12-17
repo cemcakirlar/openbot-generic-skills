@@ -118,13 +118,74 @@ def _quote(value: str) -> str:
     return f'"{value}"' if any(ch.isspace() for ch in value) else value
 
 
+REPO_URL = "https://github.com/cemcakirlar/openbot-generic-skills"
+
+
 def _install_command(shared_hint: str | None) -> str:
     target = _quote(shared_hint) if shared_hint else "<Shared path>"
     return f"python3 bootstrap.py --shared-root {target}"
 
 
-def _ask(prefix: str, shared_hint: str | None) -> str:
-    return f"{prefix}; from the openbot-generic-skills repo run: {_install_command(shared_hint)}"
+def _recovery_options(
+    kind: str,
+    shared_hint: str | None,
+    *,
+    required_api: int = 1,
+    override_path: str | None = None,
+) -> list[str]:
+    install_cmd = _install_command(shared_hint)
+    clone_cmd = f"git clone {REPO_URL}"
+    options: list[str] = []
+    if kind == "override":
+        options.append(
+            f"fix or unset OPENBOT_SKILLKIT_PATH so it points to a directory containing {PACKAGE}/"
+            + (f" (current: {override_path})" if override_path else "")
+        )
+        options.append(
+            "after fixing the override, reinstall the host library from a clone of the repo: "
+            + install_cmd
+        )
+        options.append(
+            f"if the repository folder is missing, run: {clone_cmd}; then inside it run: {install_cmd}"
+        )
+    elif kind == "missing":
+        options.append(f"from an existing clone of openbot-generic-skills run: {install_cmd}")
+        options.append(
+            f"if the repository folder is missing, run: {clone_cmd}; then inside it run: {install_cmd}"
+        )
+        options.append(f"or set OPENBOT_SKILLKIT_PATH to a directory containing {PACKAGE}/")
+    elif kind == "unusable":
+        options.append(
+            f"repair the shared library from an existing clone of openbot-generic-skills: {install_cmd}"
+        )
+        options.append(
+            f"if the repository folder is missing, run: {clone_cmd}; then inside it run: {install_cmd}"
+        )
+        options.append(f"or set OPENBOT_SKILLKIT_PATH to a working copy of {PACKAGE}/")
+    elif kind == "incompatible":
+        options.append(
+            f"update the shared library to API {required_api} from an existing clone of openbot-generic-skills: "
+            + install_cmd
+        )
+        options.append(
+            f"if the repository folder is missing, run: {clone_cmd}; then inside it run: {install_cmd}"
+        )
+        options.append(
+            f"or set OPENBOT_SKILLKIT_PATH to a copy of {PACKAGE}/ with SKILLKIT_API {required_api}"
+        )
+    return options
+
+
+def _recovery(kind: str, options: Sequence[str]) -> dict[str, Any]:
+    return {"automatic": False, "kind": kind, "options": list(options)}
+
+
+def _ask(prefix: str, options: Sequence[str]) -> str:
+    joined = "; ".join(f"[{index}] {option}" for index, option in enumerate(options, 1))
+    return (
+        f"{prefix}; ask the owner to choose one recovery option "
+        f"(no automatic repair was attempted): {joined}"
+    )
 
 
 def load_skillkit(
@@ -152,15 +213,19 @@ def load_skillkit(
         if (override_path / PACKAGE / "__init__.py").is_file():
             selected = (override_path, "override")
         else:
+            options = _recovery_options(
+                "override", shared_hint, override_path=str(override_path)
+            )
             ask = _ask(
                 f"OPENBOT_SKILLKIT_PATH does not contain {PACKAGE}: {override_path}",
-                shared_hint,
+                options,
             )
             raise SkillkitUnavailable(
                 {
                     "status": "skillkit_missing",
                     "reason": "override_missing",
                     "ask": ask,
+                    "recovery": _recovery("override", options),
                     "override": str(override_path),
                     "required_api": required_api,
                     "shared_hint": shared_hint,
@@ -181,12 +246,14 @@ def load_skillkit(
                     break
 
     if selected is None:
-        ask = _ask(f"shared {PACKAGE} is not installed", shared_hint)
+        options = _recovery_options("missing", shared_hint)
+        ask = _ask(f"shared {PACKAGE} is not installed", options)
         raise SkillkitUnavailable(
             {
                 "status": "skillkit_missing",
                 "reason": "not_installed",
                 "ask": ask,
+                "recovery": _recovery("missing", options),
                 "required_api": required_api,
                 "shared_hint": shared_hint,
                 "searched": checked,
@@ -201,15 +268,17 @@ def load_skillkit(
     try:
         package = importlib.import_module(PACKAGE)
     except Exception as exc:  # broken or half-copied package
+        options = _recovery_options("unusable", shared_hint)
         ask = _ask(
             f"{PACKAGE} at {lib_text} could not be imported ({exc})",
-            shared_hint,
+            options,
         )
         raise SkillkitUnavailable(
             {
                 "status": "skillkit_unusable",
                 "reason": "import_failed",
                 "ask": ask,
+                "recovery": _recovery("unusable", options),
                 "path": lib_text,
                 "source": source,
                 "required_api": required_api,
@@ -221,15 +290,19 @@ def load_skillkit(
 
     found_api = getattr(package, "SKILLKIT_API", None)
     if isinstance(found_api, bool) or found_api != required_api:
+        options = _recovery_options(
+            "incompatible", shared_hint, required_api=required_api
+        )
         ask = _ask(
             f"{PACKAGE} API {found_api!r} at {lib_text} does not match required API {required_api}",
-            shared_hint,
+            options,
         )
         raise SkillkitUnavailable(
             {
                 "status": "skillkit_incompatible",
                 "reason": "api_mismatch",
                 "ask": ask,
+                "recovery": _recovery("incompatible", options),
                 "path": lib_text,
                 "source": source,
                 "required_api": required_api,

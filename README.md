@@ -88,7 +88,9 @@ slug.
 
 `uninstall` removes only the repository skill's managed config/state folder.
 The host shared library at `<Shared>/openbot-skillkit/` and any installed skill
-copies under `.agents/skills/` or `.claude/skills/` stay untouched.
+copies under `.agents/skills/` or `.claude/skills/` stay untouched. For a full
+cleanup, remove installed skill copies first, then the shared library; deleting
+the shared library first breaks installed skills until bootstrap runs again.
 
 ## Shared library on the host
 
@@ -114,8 +116,17 @@ package in this order:
    OpenBot root, the current directory's OpenBot root, or `~/OpenBot/Shared`.
 
 If no usable copy is found, or `SKILLKIT_API` does not match the skill, the
-skill prints `ASK:` (or JSON when `--json` is passed) with the exact install
-command and exits `2` instead of failing with an import traceback.
+skill prints `ASK:` (or JSON when `--json` is passed) and exits `2` instead of
+failing with an import traceback. No automatic repair is attempted: the message
+leaves the choice to the owner with numbered recovery options (run
+`bootstrap.py --shared-root` from an existing clone, clone the repository first
+if needed, or point `OPENBOT_SKILLKIT_PATH` at a valid copy). JSON output adds
+`recovery: {"automatic": false, "kind": "...", "options": [...]}`.
+
+If the checkout's own `lib/openbot_skillkit/` source is missing or unusable,
+`bootstrap.py` itself fails the same way with `ASK:` or `--json` status
+`repo_lib_missing`/`repo_lib_unusable`, offering restore (`git checkout --
+lib`), re-clone, then bootstrap, and exits `2` without changing anything.
 
 ## Cross-platform rules
 

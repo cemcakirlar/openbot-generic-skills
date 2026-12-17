@@ -640,6 +640,21 @@ class SkillSelftest(unittest.TestCase):
         expected_lib = (shared / "openbot-skillkit" / "lib").resolve()
         self.assertEqual(pathlib.Path(data["skillkit"]["path"]).resolve(), expected_lib)
 
+    def _assert_recovery_options(self, data: dict, *, expect_override: bool = False) -> None:
+        recovery = data["recovery"]
+        self.assertFalse(recovery["automatic"])
+        options = recovery["options"]
+        self.assertGreaterEqual(len(options), 3)
+        self.assertTrue(any("bootstrap.py --shared-root" in item for item in options))
+        self.assertTrue(
+            any("git clone https://github.com/cemcakirlar/openbot-generic-skills" in item for item in options)
+        )
+        if expect_override:
+            self.assertTrue(any("OPENBOT_SKILLKIT_PATH" in item for item in options))
+        self.assertIn("no automatic repair was attempted", data["ask"])
+        for index, option in enumerate(options, 1):
+            self.assertIn(f"[{index}] {option}", data["ask"])
+
     def test_installed_copy_asks_when_skillkit_missing(self) -> None:
         _host_root, shared, copy = self._installed_copy("BareHost", with_shared=False)
         proc = self._run_external_skill(copy, "describe")
@@ -647,6 +662,11 @@ class SkillSelftest(unittest.TestCase):
         self.assertIn("ASK:", proc.stdout)
         self.assertIn("bootstrap.py --shared-root", proc.stdout)
         self.assertIn(str(shared.resolve()), proc.stdout)
+        self.assertIn("git clone https://github.com/cemcakirlar/openbot-generic-skills", proc.stdout)
+        self.assertIn("no automatic repair was attempted", proc.stdout)
+        self.assertIn("[1]", proc.stdout)
+        self.assertIn("[2]", proc.stdout)
+        self.assertIn("[3]", proc.stdout)
 
         proc = self._run_external_skill(copy, "status", "--json")
         self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
@@ -655,6 +675,38 @@ class SkillSelftest(unittest.TestCase):
         self.assertEqual(data["reason"], "not_installed")
         self.assertIn("bootstrap.py --shared-root", data["ask"])
         self.assertTrue(data["searched"])
+        self._assert_recovery_options(data)
+        self.assertTrue(any("OPENBOT_SKILLKIT_PATH" in item for item in data["recovery"]["options"]))
+
+    def test_installed_copy_deleted_host_lib_offers_options_without_repair(self) -> None:
+        _host_root, shared, copy = self._installed_copy("DeletedLibHost", with_shared=True)
+        lib_pkg = shared / "openbot-skillkit" / "lib" / "openbot_skillkit"
+        self.assertTrue((lib_pkg / "__init__.py").is_file())
+        shutil.rmtree(lib_pkg)
+        proc = self._run_external_skill(copy, "status", "--json")
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        data = self._json(proc)
+        self.assertEqual(data["status"], "skillkit_missing")
+        self.assertEqual(data["reason"], "not_installed")
+        self._assert_recovery_options(data)
+        options = data["recovery"]["options"]
+        self.assertTrue(
+            any(str(shared.resolve()) in item and "bootstrap.py --shared-root" in item for item in options)
+        )
+        self.assertFalse(lib_pkg.exists())
+        self.assertTrue((shared / "openbot-skillkit" / "install.json").is_file())
+
+    def test_installed_copy_reports_unusable_library_with_options(self) -> None:
+        _host_root, shared, copy = self._installed_copy("BrokenLibHost", with_shared=True)
+        init_file = shared / "openbot-skillkit" / "lib" / "openbot_skillkit" / "__init__.py"
+        init_file.write_text("this is not valid python !!!\n", encoding="utf-8")
+        proc = self._run_external_skill(copy, "status", "--json")
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        data = self._json(proc)
+        self.assertEqual(data["status"], "skillkit_unusable")
+        self.assertEqual(data["reason"], "import_failed")
+        self._assert_recovery_options(data)
+        self.assertIn("could not be imported", data["ask"])
 
     def test_installed_copy_rejects_invalid_override(self) -> None:
         _host_root, _shared, copy = self._installed_copy("OverrideHost", with_shared=True)
@@ -670,6 +722,8 @@ class SkillSelftest(unittest.TestCase):
         self.assertEqual(data["status"], "skillkit_missing")
         self.assertEqual(data["reason"], "override_missing")
         self.assertIn("OPENBOT_SKILLKIT_PATH", data["ask"])
+        self._assert_recovery_options(data, expect_override=True)
+        self.assertIn(str(missing), data["recovery"]["options"][0])
 
     def test_installed_copy_rejects_incompatible_skillkit_api(self) -> None:
         _host_root, shared, copy = self._installed_copy("CompatHost", with_shared=True)
@@ -685,6 +739,8 @@ class SkillSelftest(unittest.TestCase):
         self.assertEqual(data["found_api"], 999)
         self.assertEqual(data["required_api"], 1)
         self.assertIn("bootstrap.py --shared-root", data["ask"])
+        self._assert_recovery_options(data)
+        self.assertTrue(any("API 1" in item for item in data["recovery"]["options"]))
 
 
 def run(verbosity: int = 1) -> bool:

@@ -1160,6 +1160,58 @@ class InstallTests(unittest.TestCase):
             {"wakeAgent": True, "reason": "shared_root_needed"},
         )
 
+    def test_bootstrap_repo_lib_missing_or_unusable_offers_options(self) -> None:
+        env_vars = self._isolated_env(self.tmp / "home")
+        (self.tmp / "home").mkdir()
+        mini = self.tmp / "mini-repo"
+        mini.mkdir()
+        shutil.copy2(REPO_ROOT / "bootstrap.py", mini / "bootstrap.py")
+        work = self.tmp / "work-repo-lib"
+        work.mkdir()
+
+        def run(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [sys.executable, str(mini / "bootstrap.py"), *args],
+                env=env_vars,
+                cwd=str(work),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=60,
+            )
+
+        proc = run("--json")
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertEqual(payload["status"], "repo_lib_missing")
+        self.assertFalse(payload["recovery"]["automatic"])
+        options = payload["recovery"]["options"]
+        self.assertGreaterEqual(len(options), 3)
+        self.assertTrue(any("git checkout -- lib" in item for item in options))
+        self.assertTrue(
+            any("git clone https://github.com/cemcakirlar/openbot-generic-skills" in item for item in options)
+        )
+        self.assertTrue(any("bootstrap.py --shared-root" in item for item in options))
+        self.assertIn("no automatic repair was attempted", payload["ask"])
+        self.assertFalse((mini / "Shared").exists())
+
+        proc = run()
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("ASK:", proc.stdout)
+        self.assertIn("git clone https://github.com/cemcakirlar/openbot-generic-skills", proc.stdout)
+        self.assertIn("no automatic repair was attempted", proc.stdout)
+
+        package_dir = mini / "lib" / "openbot_skillkit"
+        package_dir.mkdir(parents=True)
+        (package_dir / "__init__.py").write_text("this is not valid python !!!\n", encoding="utf-8")
+        proc = run("--json")
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertEqual(payload["status"], "repo_lib_unusable")
+        self.assertFalse(payload["recovery"]["automatic"])
+        self.assertIn("could not be imported", payload["ask"])
+        self.assertTrue(any("git checkout -- lib" in item for item in payload["recovery"]["options"]))
+
     def test_catalog_order_and_fallback_summaries(self) -> None:
         mini = self.tmp / "mini-repo"
         skills = mini / "skills"
