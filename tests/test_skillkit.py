@@ -18,6 +18,7 @@ import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import cast
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
@@ -612,7 +613,8 @@ class _NetHandler(BaseHTTPRequestHandler):
         parsed = urlsplit(self.path)
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length) if length else b""
-        self.server.seen.append(  # type: ignore[attr-defined]
+        server = cast(_NetServer, self.server)
+        server.seen.append(
             {
                 "method": self.command,
                 "path": parsed.path,
@@ -652,13 +654,19 @@ class _NetHandler(BaseHTTPRequestHandler):
     do_POST = _handle
 
 
+class _NetServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address):
+        super().__init__(address, _NetHandler)
+        self.seen: list[dict] = []
+
+
 class NetTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory(prefix="skillkit-net-")
         self.tmp = pathlib.Path(self._tmp.name)
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), _NetHandler)
-        self.server.seen = []  # type: ignore[attr-defined]
-        self.server.daemon_threads = True
+        self.server = _NetServer(("127.0.0.1", 0))
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
@@ -696,14 +704,14 @@ class NetTests(unittest.TestCase):
         )
         self.assertEqual(result["text"], "İstanbul")
         self.assertEqual(result["query"], {"q": ["değer"], "n": ["2"]})
-        request = self.server.seen[-1]  # type: ignore[attr-defined]
+        request = self.server.seen[-1]
         self.assertEqual(request["method"], "GET")
         self.assertEqual(request["headers"].get("x-api-key"), "test-key")
 
         posted = net.post_json(self.base + "/post", {"name": "İkinci Proje"}, headers={"x-api-key": "test-key"})
         self.assertEqual(posted["echo"], {"name": "İkinci Proje"})
         self.assertIn("application/json", posted["content_type"])
-        request = self.server.seen[-1]  # type: ignore[attr-defined]
+        request = self.server.seen[-1]
         self.assertEqual(request["method"], "POST")
         self.assertEqual(json.loads(request["body"].decode("utf-8")), {"name": "İkinci Proje"})
         self.assertEqual(net.get_json(self.base + "/empty"), {})
@@ -742,8 +750,8 @@ class NetTests(unittest.TestCase):
         api = Api(self.base, "super-secret-key")
         self.assertNotIn("super-secret-key", repr(api))
         self.assertEqual(api.get("project.all"), [{"projectId": "p1"}])
-        self.assertEqual(self.server.seen[-1]["headers"].get("x-api-key"), "super-secret-key")  # type: ignore[attr-defined]
-        self.assertIn("openbot-dokploy-panel-access", self.server.seen[-1]["headers"].get("user-agent", ""))  # type: ignore[attr-defined]
+        self.assertEqual(self.server.seen[-1]["headers"].get("x-api-key"), "super-secret-key")
+        self.assertIn("openbot-dokploy-panel-access", self.server.seen[-1]["headers"].get("user-agent", ""))
         with self.assertRaises(ValueError):
             Api("ftp://bad", "key")
         with self.assertRaises(ValueError):
