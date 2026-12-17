@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,13 +21,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 HERE = pathlib.Path(__file__).resolve()
-REPO_ROOT = HERE.parents[3]
-_LIB_OVERRIDE = os.environ.get("OPENBOT_SKILLKIT_PATH")
-LIB_DIR = pathlib.Path(_LIB_OVERRIDE).expanduser() if _LIB_OVERRIDE else REPO_ROOT / "lib"
-if str(LIB_DIR) not in sys.path:
-    sys.path.insert(0, str(LIB_DIR))
+SKILL_DIR = HERE.parents[1]
+SCRIPTS_DIR = HERE.parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
 
-from openbot_skillkit import console  # noqa: E402
+from skillkit_bootstrap import SkillkitUnavailable, load_skillkit  # noqa: E402
+
+try:
+    load_skillkit(HERE, sys.argv[1:], required_api=1)
+except SkillkitUnavailable as exc:
+    print(f"ASK: {exc.payload.get('ask', 'shared openbot_skillkit is unavailable')}")
+    raise SystemExit(2)
+
+from openbot_skillkit import console, install as install_mod  # noqa: E402
 
 SKILL_SCRIPT = HERE.parent / "skill.py"
 KEY_NAME = "DOKPLOY_TEST_API_KEY"
@@ -149,6 +157,7 @@ class SkillSelftest(unittest.TestCase):
             "OPENBOT_SKILLS_CONFIG",
             "OPENBOT_SHARED_DIR",
             "OPENBOT_HOME",
+            "OPENBOT_SKILLKIT_PATH",
             "OPENBOT_VAULT_DIR",
         }
         env = {key: value for key, value in os.environ.items() if key.upper() not in blocked}
@@ -172,9 +181,21 @@ class SkillSelftest(unittest.TestCase):
         command = [sys.executable, str(SKILL_SCRIPT), *args]
         if include_shared and args and args[0] in ROOT_COMMANDS and "--shared-root" not in args:
             command += ["--shared-root", str(self.shared)]
+        return self._run_command(
+            command, env_extra=env_extra, input_text=input_text, cwd=self.work
+        )
+
+    def _run_command(
+        self,
+        command: list[str],
+        *,
+        env_extra: dict[str, str | None] | None = None,
+        input_text: str | None = None,
+        cwd: str | pathlib.Path | None = None,
+    ) -> subprocess.CompletedProcess:
         kwargs: dict = {
             "env": self._env(env_extra),
-            "cwd": str(self.work),
+            "cwd": str(cwd if cwd is not None else self.work),
             "capture_output": True,
             "encoding": "utf-8",
             "errors": "replace",
@@ -575,6 +596,94 @@ class SkillSelftest(unittest.TestCase):
         self.assertFalse(data["removed"])
         self.assertTrue(host_file.is_file())
         self.assertTrue(other_file.is_file())
+
+
+    # ------------------------------------------------------------ shared skillkit
+    def _installed_copy(self, host_name: str, *, with_shared: bool) -> tuple[pathlib.Path, pathlib.Path, pathlib.Path]:
+        host_root = self.root / host_name
+        skill_parent = host_root / "Agents" / "agent-test" / ".agents" / "skills"
+        skill_parent.mkdir(parents=True)
+        shared = host_root / "Shared"
+        shared.mkdir(parents=True)
+        copy = skill_parent / "dokploy-panel-access"
+        shutil.copytree(
+            SKILL_DIR,
+            copy,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
+        )
+        if with_shared:
+            import openbot_skillkit
+
+            source = pathlib.Path(openbot_skillkit.__file__).resolve().parent
+            result = install_mod.install(shared_root=shared, source=source)
+            self.assertEqual(result["status"], "installed", result)
+        return host_root, shared, copy
+
+    def _run_external_skill(
+        self,
+        skill_copy: pathlib.Path,
+        *args: str,
+        env_extra: dict[str, str | None] | None = None,
+        cwd: pathlib.Path | None = None,
+    ) -> subprocess.CompletedProcess:
+        command = [sys.executable, str(skill_copy / "scripts" / "skill.py"), *args]
+        return self._run_command(command, env_extra=env_extra, cwd=cwd or self.work)
+
+    def test_installed_copy_uses_host_shared_skillkit(self) -> None:
+        _host_root, shared, copy = self._installed_copy("InstalledHost", with_shared=True)
+        proc = self._run_external_skill(copy, "describe")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        data = self._json(proc)
+        self.assertEqual(data["name"], "dokploy-panel-access")
+        self.assertEqual(data["skillkit"]["source"], "host")
+        expected_lib = (shared / "openbot-skillkit" / "lib").resolve()
+        self.assertEqual(pathlib.Path(data["skillkit"]["path"]).resolve(), expected_lib)
+
+    def test_installed_copy_asks_when_skillkit_missing(self) -> None:
+        _host_root, shared, copy = self._installed_copy("BareHost", with_shared=False)
+        proc = self._run_external_skill(copy, "describe")
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("ASK:", proc.stdout)
+        self.assertIn("bootstrap.py --shared-root", proc.stdout)
+        self.assertIn(str(shared.resolve()), proc.stdout)
+
+        proc = self._run_external_skill(copy, "status", "--json")
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        data = self._json(proc)
+        self.assertEqual(data["status"], "skillkit_missing")
+        self.assertEqual(data["reason"], "not_installed")
+        self.assertIn("bootstrap.py --shared-root", data["ask"])
+        self.assertTrue(data["searched"])
+
+    def test_installed_copy_rejects_invalid_override(self) -> None:
+        _host_root, _shared, copy = self._installed_copy("OverrideHost", with_shared=True)
+        missing = self.root / "missing-lib"
+        proc = self._run_external_skill(
+            copy,
+            "status",
+            "--json",
+            env_extra={"OPENBOT_SKILLKIT_PATH": str(missing)},
+        )
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        data = self._json(proc)
+        self.assertEqual(data["status"], "skillkit_missing")
+        self.assertEqual(data["reason"], "override_missing")
+        self.assertIn("OPENBOT_SKILLKIT_PATH", data["ask"])
+
+    def test_installed_copy_rejects_incompatible_skillkit_api(self) -> None:
+        _host_root, shared, copy = self._installed_copy("CompatHost", with_shared=True)
+        init_file = shared / "openbot-skillkit" / "lib" / "openbot_skillkit" / "__init__.py"
+        text = init_file.read_text(encoding="utf-8")
+        updated = text.replace("SKILLKIT_API = 1", "SKILLKIT_API = 999")
+        self.assertNotEqual(text, updated)
+        init_file.write_text(updated, encoding="utf-8")
+        proc = self._run_external_skill(copy, "status", "--json")
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        data = self._json(proc)
+        self.assertEqual(data["status"], "skillkit_incompatible")
+        self.assertEqual(data["found_api"], 999)
+        self.assertEqual(data["required_api"], 1)
+        self.assertIn("bootstrap.py --shared-root", data["ask"])
 
 
 def run(verbosity: int = 1) -> bool:

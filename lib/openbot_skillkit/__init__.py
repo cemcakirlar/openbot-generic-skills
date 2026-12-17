@@ -9,3 +9,6 @@ and Windows: ``pathlib`` and ``tempfile`` for locations, UTF-8 explicitly for
 text, ``os.replace`` for atomic writes, guarded ``chmod`` and a Windows-safe
 directory remover.
 """
+
+__version__ = "1.0.0"
+SKILLKIT_API = 1

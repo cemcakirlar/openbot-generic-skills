@@ -102,6 +102,13 @@ def config_home(shared_root: str | os.PathLike[str] | None = None) -> Path:
     )
 
 
+def shared_root(shared_root_arg: str | os.PathLike[str] | None = None) -> Path:
+    """Return the host's Shared folder, the parent of ``openbot-config``."""
+    if shared_root_arg is not None:
+        return expand(shared_root_arg)
+    return config_home().parent
+
+
 def skill_root(slug: str, shared_root: str | os.PathLike[str] | None = None) -> Path:
     """The folder a skill owns under ``openbot-config/skills/<slug>``."""
     return config_home(shared_root) / "skills" / require_slug(slug)

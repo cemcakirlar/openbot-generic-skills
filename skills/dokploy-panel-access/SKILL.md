@@ -12,6 +12,22 @@ resolution flow, the API endpoint map, and safe removal of its own stored data.
 Creating projects, databases, or applications is a separate task and needs the
 owner's explicit request.
 
+## Runtime library
+
+The installed skill folder contains `scripts/skill.py` and
+`scripts/skillkit_bootstrap.py`, not the repository's `lib/` folder. At startup
+the skill resolves `openbot_skillkit` from `OPENBOT_SKILLKIT_PATH`, then a
+repository checkout's `lib/`, then the host shared install at
+`<Shared>/openbot-skillkit/lib/`. The host install is created or updated from
+the `openbot-generic-skills` repository with `python3 bootstrap.py` (see that
+repository's `AGENTS.md`).
+
+If the shared library is missing, unreadable, or has an incompatible
+`SKILLKIT_API`, the command prints `ASK:` (or a JSON payload when `--json` is
+passed) with the `bootstrap.py` command and exits `2`. `describe` includes a
+`skillkit` object with the loaded API, version, source (`override`, `repo`, or
+`host`) and path.
+
 ## Commands
 
 All commands run from this skill folder with `python3 scripts/skill.py <command>`
@@ -121,7 +137,10 @@ root and vault, starts a local fake HTTP server on `127.0.0.1`, uses a fake
 `DOKPLOY_TEST_API_KEY`, and removes `DOKPLOY_API_KEY` from the test environment,
 so the real host config and vault key are never read or changed. It covers
 setup, missing and wrong keys, status, get, post, dry run, verify, gate,
-vault lookup and uninstall.
+vault lookup and uninstall. It also copies the skill into a temporary
+`OpenBot/Agents/.../.agents/skills/` tree to verify host-shared library
+resolution, the `ASK:` response when the library is missing, invalid overrides,
+and incompatible library API versions.
 
 ## Done means
 

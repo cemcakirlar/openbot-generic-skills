@@ -8,6 +8,8 @@ when interpretation or wording is actually needed.
 
 ```text
 openbot-generic-skills/
+├── AGENTS.md                        # repository entry point: run bootstrap after pull
+├── bootstrap.py                     # install/status the shared library on a host
 ├── .github/workflows/ci.yml
 ├── lib/openbot_skillkit/            # shared library, concept per module
 │   ├── paths.py                     # shared config tree and skill folders
@@ -21,12 +23,13 @@ openbot-generic-skills/
 │   ├── net.py                       # stdlib HTTP/JSON client with redirect refusal
 │   ├── sqlite_ro.py                 # read-only SQLite through Path.as_uri()
 │   ├── uninstall.py                 # safe per-skill data folder removal
+│   ├── install.py                   # install/status the host shared copy
 │   └── integrations/dokploy.py      # Dokploy panel API client
 ├── skills/dokploy-panel-access/     # pilot skill
 │   ├── SKILL.md
 │   ├── config.example.json
 │   ├── references/api.md
-│   └── scripts/skill.py, selftest.py
+│   └── scripts/skill.py, selftest.py, skillkit_bootstrap.py
 └── tests/test_skillkit.py           # library tests run on all platforms
 ```
 
@@ -49,6 +52,40 @@ Every skill exposes one entry point with the same core commands and exit codes
 Modules are grouped by concept and boundary, not by query/action folders. The
 query/action distinction stays in function names: `load`/`save`,
 `read_state`/`write_state`, `get`/`post`, `inspect`/`uninstall`.
+
+## Shared library on the host
+
+OpenBot copies only each skill folder into an agent's `.agents/skills/<slug>/`
+or `.claude/skills/<slug>/`; the repository's `lib/` is not copied. The
+repository therefore acts as a small installer, with `AGENTS.md` as its entry
+point: any agent that clones or pulls the repo runs the root `bootstrap.py`
+before using the skills.
+
+```bash
+python3 bootstrap.py                 # install or update on the host
+python3 bootstrap.py --shared-root /path/to/Shared
+python3 bootstrap.py status --json   # check integrity and freshness
+```
+
+`bootstrap.py` copies the package to
+`<Shared>/openbot-skillkit/lib/openbot_skillkit/` and writes
+`<Shared>/openbot-skillkit/install.json` with file hashes. It swaps a staged
+copy into place and leaves an unchanged install untouched. No separate skill is
+needed for installation.
+
+Every skill ships `scripts/skillkit_bootstrap.py` and resolves the shared
+package in this order:
+
+1. `OPENBOT_SKILLKIT_PATH` (a directory containing `openbot_skillkit/`). An
+   invalid override fails closed instead of falling through silently.
+2. The repository's `lib/` when running from a checkout.
+3. `<Shared>/openbot-skillkit/lib/`, discovered from `--shared-root`,
+   `OPENBOT_SKILLS_HOME`/`OPENBOT_SHARED_DIR`/`OPENBOT_HOME`, the script's
+   OpenBot root, the current directory's OpenBot root, or `~/OpenBot/Shared`.
+
+If no usable copy is found, or `SKILLKIT_API` does not match the skill, the
+skill prints `ASK:` (or JSON when `--json` is passed) with the exact install
+command and exits `2` instead of failing with an import traceback.
 
 ## Cross-platform rules
 
@@ -96,8 +133,12 @@ python3 skills/dokploy-panel-access/scripts/skill.py selftest
 ```
 
 Both suites are offline. They create temporary shared roots, strip real Dokploy
-environment variables, point vault lookup at a temporary folder, and use a fake
-HTTP server on `127.0.0.1` with a fake key.
+and OpenBot environment variables, point vault lookup at a temporary folder, use
+a fake HTTP server on `127.0.0.1` with a fake key, and install the shared
+library into temporary host trees. They also copy the skill outside the
+repository to prove that host-installed skills resolve the shared package, ask
+for `bootstrap.py` when it is missing, reject an invalid override, and reject
+an incompatible `SKILLKIT_API`.
 
 ## CI and billing
 

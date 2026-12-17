@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import os
 import pathlib
+import shutil
 import socket
 import sqlite3
 import stat
@@ -30,6 +32,7 @@ from openbot_skillkit import (  # noqa: E402
     env,
     files,
     gates,
+    install as install_mod,
     net,
     paths,
     scratch,
@@ -899,6 +902,175 @@ class UninstallTests(unittest.TestCase):
         )
         self.assertEqual(code, 1)
         self.assertTrue((outside / "keep.txt").is_file())
+
+
+class InstallTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="skillkit-install-"))
+        self.shared = self.tmp / "Shared"
+        self.shared.mkdir()
+        self.source = self.tmp / "source" / "openbot_skillkit"
+        shutil.copytree(
+            LIB_DIR / "openbot_skillkit",
+            self.source,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
+        )
+
+    def tearDown(self) -> None:
+        files.remove_tree(self.tmp)
+
+    def _isolated_env(self, home: pathlib.Path) -> dict[str, str]:
+        env_vars = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.upper().startswith("OPENBOT_") and key.upper() != "PYTHONPATH"
+        }
+        env_vars["HOME"] = str(home)
+        env_vars["USERPROFILE"] = str(home)
+        return env_vars
+
+    def test_install_status_idempotent_and_update(self) -> None:
+        result = install_mod.install(shared_root=self.shared, source=self.source)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["status"], "installed")
+        self.assertEqual(result["skillkit_api"], 1)
+        self.assertIsInstance(result["version"], str)
+        package = self.shared / "openbot-skillkit" / "lib" / "openbot_skillkit"
+        manifest_path = self.shared / "openbot-skillkit" / "install.json"
+        self.assertTrue((package / "__init__.py").is_file())
+        self.assertTrue((package / "integrations" / "dokploy.py").is_file())
+        self.assertFalse(any(path.name == "__pycache__" for path in package.rglob("*")))
+
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(manifest["schema_version"], 1)
+        self.assertEqual(manifest["name"], "openbot-skillkit")
+        self.assertEqual(manifest["skillkit_api"], 1)
+        expected_files = {
+            path.relative_to(self.source).as_posix()
+            for path in self.source.rglob("*.py")
+        }
+        self.assertEqual(set(manifest["files"]), expected_files)
+        for rel, digest in manifest["files"].items():
+            self.assertEqual(
+                hashlib.sha256((package / rel).read_bytes()).hexdigest(), digest
+            )
+
+        before = manifest_path.read_text(encoding="utf-8")
+        again = install_mod.install(shared_root=self.shared, source=self.source)
+        self.assertEqual(again["status"], "up_to_date")
+        self.assertTrue(again["up_to_date"])
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), before)
+
+        current = install_mod.status(shared_root=self.shared, source=self.source)
+        self.assertTrue(current["ok"])
+        self.assertEqual(current["status"], "installed")
+        self.assertTrue(current["up_to_date"])
+
+        target = package / "files.py"
+        original = target.read_bytes()
+        target.write_bytes(original + b"\n# tampered\n")
+        current = install_mod.status(shared_root=self.shared, source=self.source)
+        self.assertFalse(current["ok"])
+        self.assertEqual(current["status"], "invalid")
+        self.assertTrue(current["problems"])
+
+        repaired = install_mod.install(shared_root=self.shared, source=self.source)
+        self.assertEqual(repaired["status"], "updated")
+        self.assertEqual(target.read_bytes(), original)
+
+        (package / "stale.py").write_text("stale\n", encoding="utf-8")
+        current = install_mod.status(shared_root=self.shared, source=self.source)
+        self.assertFalse(current["ok"])
+        self.assertEqual(current["status"], "invalid")
+        repaired = install_mod.install(shared_root=self.shared, source=self.source)
+        self.assertEqual(repaired["status"], "updated")
+        self.assertFalse((package / "stale.py").exists())
+
+        source_file = self.source / "files.py"
+        source_file.write_bytes(source_file.read_bytes() + b"\n# source change\n")
+        current = install_mod.status(shared_root=self.shared, source=self.source)
+        self.assertTrue(current["ok"], current)
+        self.assertFalse(current["up_to_date"])
+        updated = install_mod.install(shared_root=self.shared, source=self.source)
+        self.assertEqual(updated["status"], "updated")
+        self.assertEqual((package / "files.py").read_bytes(), source_file.read_bytes())
+
+    def test_cli_install_status_and_missing_root(self) -> None:
+        env_vars = self._isolated_env(self.tmp / "home")
+        (self.tmp / "home").mkdir()
+        work = self.tmp / "work"
+        work.mkdir()
+        cli = REPO_ROOT / "bootstrap.py"
+
+        proc = subprocess.run(
+            [sys.executable, str(cli), "status", "--shared-root", str(self.shared), "--json"],
+            env=env_vars,
+            cwd=str(work),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertEqual(payload["status"], "not_installed")
+
+        proc = subprocess.run(
+            [sys.executable, str(cli), "--shared-root", str(self.shared), "--json"],
+            env=env_vars,
+            cwd=str(work),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertEqual(payload["status"], "installed")
+
+        proc = subprocess.run(
+            [sys.executable, str(cli), "status", "--shared-root", str(self.shared), "--json"],
+            env=env_vars,
+            cwd=str(work),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertTrue(payload["up_to_date"])
+
+        proc = subprocess.run(
+            [sys.executable, str(cli), "--json"],
+            env=env_vars,
+            cwd=str(work),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertEqual(payload["status"], "shared_root_needed")
+        self.assertIn("bootstrap.py --shared-root", payload["ask"])
+
+    def test_status_rejects_unsafe_manifest(self) -> None:
+        install_mod.install(shared_root=self.shared, source=self.source)
+        manifest_path = self.shared / "openbot-skillkit" / "install.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["files"] = {"../escape.py": "0" * 64}
+        files.atomic_write_json(manifest_path, manifest)
+        current = install_mod.status(shared_root=self.shared, source=self.source)
+        self.assertFalse(current["ok"])
+        self.assertEqual(current["status"], "invalid")
+        self.assertTrue(any("escapes" in item for item in current["problems"]))
+
+    def test_install_refuses_missing_source(self) -> None:
+        with self.assertRaises(install_mod.InstallError):
+            install_mod.install(
+                shared_root=self.shared, source=self.tmp / "missing-package"
+            )
 
 
 class ConsoleTests(unittest.TestCase):

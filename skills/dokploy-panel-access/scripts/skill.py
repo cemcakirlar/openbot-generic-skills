@@ -16,11 +16,28 @@ import sys
 from typing import Any, Sequence
 
 HERE = pathlib.Path(__file__).resolve()
-REPO_ROOT = HERE.parents[3]
-_LIB_OVERRIDE = os.environ.get("OPENBOT_SKILLKIT_PATH")
-LIB_DIR = pathlib.Path(_LIB_OVERRIDE).expanduser() if _LIB_OVERRIDE else REPO_ROOT / "lib"
-if str(LIB_DIR) not in sys.path:
-    sys.path.insert(0, str(LIB_DIR))
+SCRIPTS_DIR = HERE.parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from skillkit_bootstrap import SkillkitUnavailable, load_skillkit  # noqa: E402
+
+REQUIRED_SKILLKIT_API = 1
+try:
+    _SKILLKIT = load_skillkit(HERE, sys.argv[1:], required_api=REQUIRED_SKILLKIT_API)
+except SkillkitUnavailable as exc:
+    for _stream in (sys.stdout, sys.stderr):
+        _reconfigure = getattr(_stream, "reconfigure", None)
+        if _reconfigure is not None:
+            try:
+                _reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+    if "--json" in sys.argv[1:]:
+        print(json.dumps(exc.payload, ensure_ascii=True, indent=2))
+    else:
+        print(f"ASK: {exc.payload.get('ask', 'shared openbot_skillkit is unavailable')}")
+    raise SystemExit(2)
 
 from openbot_skillkit import (  # noqa: E402
     config as skill_config,
@@ -70,6 +87,12 @@ def build_describe() -> dict[str, Any]:
         },
         "config_keys": ["panel_url", "api_key_env"],
         "commands": COMMANDS,
+        "skillkit": {
+            "api": _SKILLKIT["api"],
+            "version": _SKILLKIT["version"],
+            "source": _SKILLKIT["source"],
+            "path": _SKILLKIT["lib_dir"],
+        },
         "exit_codes": {
             "0": "ok or ready",
             "1": "error or failed check",
