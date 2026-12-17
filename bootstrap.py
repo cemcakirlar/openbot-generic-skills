@@ -1,30 +1,86 @@
 #!/usr/bin/env python3
-"""Install or inspect the shared openbot_skillkit on this OpenBot host.
+"""Repository entry point for openbot-generic-skills, with the skill contract.
 
-Run from a clone of openbot-generic-skills; no skill is needed:
-    python3 bootstrap.py
+The repository behaves like a skill collection built on ``openbot_skillkit``.
+It exposes the common commands (describe, setup, status, gate, catalog,
+verify, uninstall, selftest) and never installs any skill automatically.
+
+Run from a clone of openbot-generic-skills:
+    python3 bootstrap.py                    # default: setup, install/update the shared library and report status
     python3 bootstrap.py --shared-root PATH
-    python3 bootstrap.py status [--shared-root PATH] [--json]
-    python3 bootstrap.py install [--shared-root PATH] [--json]
-
-With no command, ``bootstrap.py`` installs or updates the shared copy. The
-target is ``<Shared>/openbot-skillkit/lib/openbot_skillkit`` with
-``install.json`` beside ``lib/``.
+    python3 bootstrap.py status --json
+    python3 bootstrap.py catalog --json
+    python3 bootstrap.py verify
+    python3 bootstrap.py gate [--status] [--force]
+    python3 bootstrap.py uninstall [--dry-run | --yes]
+    python3 bootstrap.py selftest
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
 import pathlib
+import subprocess
 import sys
 from typing import Any, Sequence
 
 HERE = pathlib.Path(__file__).resolve()
 REPO_ROOT = HERE.parent
 LIB_DIR = REPO_ROOT / "lib"
+SKILLS_DIR = REPO_ROOT / "skills"
 if str(LIB_DIR) not in sys.path:
     sys.path.insert(0, str(LIB_DIR))
 
-from openbot_skillkit import console, install as install_mod, paths  # noqa: E402
+from openbot_skillkit import (  # noqa: E402
+    SKILLKIT_API,
+    __version__ as SKILLKIT_VERSION,
+    config as skill_config,
+    console,
+    gates,
+    install as install_mod,
+    paths,
+    setup as setup_mod,
+    uninstall as uninstall_mod,
+)
+
+SLUG = "openbot-generic-skills"
+VERSION = "1.0.0"
+SUMMARY = (
+    "Set up the shared openbot_skillkit on this host, report repository readiness "
+    "with the skill catalog and recommended install order, and wait for the owner "
+    "before installing any skill."
+)
+COMMANDS = {
+    "describe": "print the repository skill signature and catalog as JSON",
+    "setup": "install or update only the shared library, record repo state and report readiness",
+    "status": "read-only readiness check with library, setup state and skill catalog",
+    "gate": "deterministic wake decision: missing or stale setup or changed repo state",
+    "catalog": "list skills in this repo with functions and recommended install order",
+    "verify": "re-read the shared install and repo setup to confirm they are ready",
+    "uninstall": "list then remove only this repo skill's managed data folder",
+    "selftest": "run the offline test suites without touching the real host config",
+}
+EXIT_CODES = {
+    "0": "ok or ready",
+    "1": "error or failed check",
+    "2": "setup or answer needed",
+    "3": "verification mismatch",
+}
+KNOWN_COMMANDS = (
+    "describe",
+    "setup",
+    "status",
+    "gate",
+    "catalog",
+    "verify",
+    "uninstall",
+    "selftest",
+)
+NEXT_REPORT = (
+    "report this status to the owner and stop; install a skill only when the owner asks"
+)
 
 
 def _quote(value: str) -> str:
@@ -32,7 +88,7 @@ def _quote(value: str) -> str:
 
 
 def _error(args: Any, message: str) -> int:
-    if args.json:
+    if getattr(args, "json", False):
         console.print_json({"ok": False, "status": "error", "error": message})
     else:
         print(f"error: {message}", file=sys.stderr)
@@ -40,92 +96,609 @@ def _error(args: Any, message: str) -> int:
 
 
 def _shared_root_ask(args: Any, action: str, exc: Exception) -> int:
-    command = "python3 bootstrap.py status" if action == "status" else "python3 bootstrap.py"
+    command = "python3 bootstrap.py" if action == "setup" else f"python3 bootstrap.py {action}"
     ask = (
         f"where is this host's Shared folder? ({exc}). "
         f"Run: {command} --shared-root <Shared path>"
     )
     payload = {"ok": False, "status": "shared_root_needed", "ask": ask, "error": str(exc)}
-    console.emit(args.json, payload, f"ASK: {ask}")
+    console.emit(getattr(args, "json", False), payload, f"ASK: {ask}")
     return console.EXIT_NEEDS_INPUT
 
 
-def cmd_install(args: Any) -> int:
+def _parse_frontmatter(text: str) -> dict[str, str]:
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}
+    result: dict[str, str] = {}
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        if ":" not in line:
+            continue
+        key, raw_value = line.split(":", 1)
+        key = key.strip()
+        value = raw_value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if key and key not in result:
+            result[key] = value
+    return result
+
+
+def _first_sentence(text: str) -> str:
+    cleaned = " ".join(str(text or "").split())
+    if not cleaned:
+        return ""
+    best = len(cleaned)
+    for marker in (". ", "? ", "! "):
+        index = cleaned.find(marker)
+        if index != -1:
+            best = min(best, index + 1)
+    return cleaned[:best].strip()
+
+
+def _describe_skill(skill_dir: pathlib.Path, repo_root: pathlib.Path) -> dict[str, Any]:
+    script = skill_dir / "scripts" / "skill.py"
+    if not script.is_file():
+        return {}
+    env = dict(os.environ)
+    env.pop("OPENBOT_SKILLKIT_PATH", None)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     try:
-        result = install_mod.install(shared_root=args.shared_root)
-    except paths.PathError as exc:
-        return _shared_root_ask(args, "install", exc)
-    except (install_mod.InstallError, OSError) as exc:
-        return _error(args, str(exc))
-    if result["status"] == "up_to_date":
-        line = (
-            f"up to date: openbot_skillkit {result['version']} at {result['path']} "
-            f"({result['files']} files)"
+        proc = subprocess.run(
+            [sys.executable, str(script), "describe"],
+            cwd=str(repo_root),
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    if proc.returncode != 0:
+        return {}
+    try:
+        data = json.loads(proc.stdout)
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def build_catalog(repo_root: str | os.PathLike[str] = REPO_ROOT) -> list[dict[str, Any]]:
+    """Scan ``skills/*/SKILL.md`` and return entries in recommended install order."""
+    root = pathlib.Path(repo_root)
+    skills_dir = root / "skills"
+    entries: list[dict[str, Any]] = []
+    if not skills_dir.is_dir():
+        return entries
+    for child in sorted(skills_dir.iterdir(), key=lambda item: item.name):
+        if child.is_symlink() or not child.is_dir():
+            continue
+        skill_md = child / "SKILL.md"
+        if not skill_md.is_file():
+            continue
+        try:
+            front = _parse_frontmatter(skill_md.read_text(encoding="utf-8"))
+        except OSError:
+            front = {}
+        described = _describe_skill(child, root)
+        slug = child.name
+        order = 1000
+        raw_order = front.get("order")
+        if raw_order:
+            try:
+                order = int(raw_order)
+            except ValueError:
+                order = 1000
+        commands = described.get("commands")
+        if not isinstance(commands, dict):
+            commands = {}
+        summary = (
+            described.get("summary")
+            or front.get("summary")
+            or _first_sentence(front.get("description", ""))
+        )
+        entry: dict[str, Any] = {
+            "slug": slug,
+            "name": described.get("name") or front.get("name") or slug,
+            "version": described.get("version"),
+            "summary": summary,
+            "commands": commands,
+            "order": order,
+            "path": f"skills/{slug}",
+        }
+        entries.append(entry)
+    entries.sort(key=lambda item: (int(item["order"]), str(item["slug"])))
+    return entries
+
+
+def _skillkit_summary(result: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "ok": bool(result.get("ok")),
+        "status": result.get("status"),
+        "version": result.get("version"),
+        "skillkit_api": result.get("skillkit_api"),
+        "path": result.get("path"),
+        "shared_root": result.get("shared_root"),
+        "manifest_path": result.get("manifest_path"),
+        "files": result.get("files", 0),
+        "up_to_date": bool(result.get("up_to_date")),
+        "problems": list(result.get("problems") or []),
+    }
+
+
+def _repo_state(shared_root: str | os.PathLike[str] | None = None) -> dict[str, Any]:
+    config_path = paths.config_path(SLUG, shared_root)
+    manifest_file = paths.manifest_path(SLUG, shared_root)
+    problems: list[str] = []
+    configured = False
+    try:
+        skill_config.read_raw(SLUG, shared_root)
+    except skill_config.ConfigMissing as exc:
+        problems.append(str(exc))
+    manifest, manifest_error = skill_config.read_manifest(SLUG, shared_root)
+    if manifest_error:
+        problems.append(manifest_error)
+    if not problems:
+        configured = manifest is not None
+    return {
+        "configured": configured,
+        "config": str(config_path),
+        "manifest": str(manifest_file),
+        "problems": problems,
+    }
+
+
+def _skill_functions(entry: dict[str, Any]) -> list[str]:
+    commands = entry.get("commands")
+    if not isinstance(commands, dict):
+        return []
+    return [str(name) for name in commands.keys()]
+
+
+def _catalog_lines(skills: list[dict[str, Any]]) -> list[str]:
+    if not skills:
+        return ["skills in this repo: none"]
+    lines = ["skills in this repo (recommended install order):"]
+    for index, item in enumerate(skills, 1):
+        version = f" (v{item['version']})" if item.get("version") else ""
+        lines.append(f"  {index}. {item['slug']}{version}: {item.get('summary', '')}")
+        functions = _skill_functions(item)
+        if functions:
+            lines.append("     functions: " + ", ".join(functions))
+        lines.append(f"     path: {item.get('path', '')}")
+    return lines
+
+
+def _report_lines(payload: dict[str, Any]) -> list[str]:
+    status = payload.get("status")
+    if status == "ready":
+        lines = ["ready: openbot-generic-skills is set up"]
+    else:
+        lines = [f"not ready: {status}"]
+    skillkit = payload.get("skillkit") or {}
+    if skillkit.get("ok"):
+        if skillkit.get("up_to_date"):
+            if skillkit.get("status") in ("installed", "updated"):
+                state = "installed"
+            else:
+                state = "up to date"
+        else:
+            state = f"{skillkit.get('status')}; run python3 bootstrap.py"
+        lines.append(
+            f"shared library: openbot_skillkit {skillkit.get('version')} "
+            f"at {skillkit.get('path')} ({state})"
+        )
+    elif skillkit.get("status") == "not_installed":
+        lines.append(
+            f"shared library: not installed at {skillkit.get('path')}; run python3 bootstrap.py"
         )
     else:
-        line = (
-            f"{result['status']}: openbot_skillkit {result['version']} at {result['path']} "
-            f"({result['files']} files)"
-        )
-    console.emit(args.json, result, line)
+        problems = "; ".join(skillkit.get("problems") or []) or str(skillkit.get("status"))
+        lines.append(f"shared library: problem: {problems}")
+    repo_state = payload.get("repo_state")
+    if repo_state and not repo_state.get("configured") and skillkit.get("ok"):
+        lines.append("repo setup: not configured; run python3 bootstrap.py")
+    lines.append("skills installed automatically: none")
+    lines.extend(_catalog_lines(list(payload.get("skills") or [])))
+    next_value = payload.get("next")
+    if isinstance(next_value, str) and next_value:
+        lines.append(f"next: {next_value}")
+    elif isinstance(next_value, list):
+        for step in next_value:
+            lines.append(f"next: {step}")
+    return lines
+
+
+def _repo_fingerprint(repo_root: str | os.PathLike[str] = REPO_ROOT) -> str:
+    root = pathlib.Path(repo_root)
+    entries: list[dict[str, str]] = []
+    bases = [root / "lib" / "openbot_skillkit", root / "skills"]
+    for base in bases:
+        if not base.is_dir():
+            continue
+        for current, dirnames, filenames in os.walk(base, followlinks=False):
+            dirnames[:] = sorted(name for name in dirnames if name != "__pycache__")
+            for filename in sorted(filenames):
+                path = pathlib.Path(current) / filename
+                if path.suffix in (".pyc", ".pyo") or filename in (".DS_Store", "Thumbs.db"):
+                    continue
+                if path.is_symlink() or not path.is_file():
+                    continue
+                try:
+                    rel = path.relative_to(root).as_posix()
+                except ValueError:
+                    continue
+                try:
+                    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                except OSError:
+                    digest = "unreadable"
+                entries.append({"path": rel, "sha256": digest})
+    return gates.fingerprint(entries)
+
+
+def _report_payload(
+    *,
+    status: str,
+    ready: bool,
+    skillkit: dict[str, Any],
+    repo_state: dict[str, Any],
+    skills: list[dict[str, Any]],
+    next_value: str | list[str],
+    problems: list[str] | None = None,
+) -> dict[str, Any]:
+    return {
+        "ok": ready,
+        "status": status,
+        "ready": ready,
+        "root": str(REPO_ROOT),
+        "skillkit": skillkit,
+        "repo_state": repo_state,
+        "skills": skills,
+        "recommended_install_order": [item["slug"] for item in skills],
+        "skills_installed_by_bootstrap": [],
+        "problems": list(problems or []),
+        "next": next_value,
+    }
+
+
+def cmd_describe(_args: Any) -> int:
+    catalog = build_catalog(REPO_ROOT)
+    payload = {
+        "name": SLUG,
+        "version": VERSION,
+        "summary": SUMMARY,
+        "kind": "skill-collection",
+        "requires_config": False,
+        "config_keys": [],
+        "automatic_skill_install": False,
+        "commands": COMMANDS,
+        "skills": catalog,
+        "recommended_install_order": [item["slug"] for item in catalog],
+        "skillkit": {
+            "api": SKILLKIT_API,
+            "version": SKILLKIT_VERSION,
+            "source": "repo",
+            "path": str(LIB_DIR),
+        },
+        "exit_codes": EXIT_CODES,
+    }
+    console.print_json(payload)
     return console.EXIT_OK
+
+
+def cmd_setup(args: Any) -> int:
+    try:
+        paths.shared_root(args.shared_root)
+    except paths.PathError as exc:
+        return _shared_root_ask(args, "setup", exc)
+    try:
+        install_result = install_mod.install(shared_root=args.shared_root)
+    except (install_mod.InstallError, OSError) as exc:
+        return _error(args, str(exc))
+    skillkit = _skillkit_summary(install_result)
+    catalog = build_catalog(REPO_ROOT)
+
+    def readiness(_cfg: dict[str, Any]) -> dict[str, Any]:
+        repo_state = _repo_state(args.shared_root)
+        details = _report_payload(
+            status="ready",
+            ready=True,
+            skillkit=skillkit,
+            repo_state=repo_state,
+            skills=catalog,
+            next_value=NEXT_REPORT,
+        )
+        line = "\n".join(_report_lines(details))
+        return {"ready": True, "status": "ready", "details": details, "line": line}
+
+    return setup_mod.run_setup(
+        SLUG,
+        defaults={},
+        required=(),
+        shared_root=args.shared_root,
+        as_json=args.json,
+        readiness=readiness,
+    )
 
 
 def cmd_status(args: Any) -> int:
     try:
-        result = install_mod.status(shared_root=args.shared_root)
+        paths.shared_root(args.shared_root)
     except paths.PathError as exc:
         return _shared_root_ask(args, "status", exc)
+    try:
+        status_result = install_mod.status(shared_root=args.shared_root)
     except (install_mod.InstallError, OSError) as exc:
         return _error(args, str(exc))
-    if result["status"] == "installed":
-        state = "up to date" if result["up_to_date"] else "out of date; rerun bootstrap.py"
-        line = (
-            f"installed: openbot_skillkit {result['version']} at {result['path']} ({state})"
-        )
-        console.emit(args.json, result, line)
-        return console.EXIT_OK
-    if result["status"] == "not_installed":
-        ask = (
-            f"shared openbot_skillkit is not installed at {result['path']}; "
-            "from the openbot-generic-skills repo run: "
-            f"python3 bootstrap.py --shared-root {_quote(result['shared_root'])}"
-        )
-        console.emit(args.json, {**result, "ask": ask}, f"ASK: {ask}")
-        return console.EXIT_NEEDS_INPUT
-    problems = "; ".join(result.get("problems") or []) or str(result["status"])
-    if args.json:
-        console.print_json(result)
+    skillkit = _skillkit_summary(status_result)
+    catalog = build_catalog(REPO_ROOT)
+    repo_state = _repo_state(args.shared_root)
+    problems = list(skillkit.get("problems") or [])
+
+    if not status_result.get("ok"):
+        if status_result.get("status") == "not_installed":
+            status = "not_installed"
+            code = console.EXIT_NEEDS_INPUT
+        else:
+            status = "invalid"
+            code = console.EXIT_ERROR
+        next_value: str | list[str] = ["run: python3 bootstrap.py"]
+    elif not status_result.get("up_to_date"):
+        status = "out_of_date"
+        code = console.EXIT_NEEDS_INPUT
+        next_value = ["run: python3 bootstrap.py"]
+    elif not repo_state["configured"]:
+        status = "setup_required"
+        code = console.EXIT_NEEDS_INPUT
+        problems.extend(repo_state.get("problems") or ["repo setup missing"])
+        next_value = ["run: python3 bootstrap.py"]
     else:
-        print(f"error: {problems}", file=sys.stderr)
-    return console.EXIT_ERROR
+        status = "ready"
+        code = console.EXIT_OK
+        next_value = NEXT_REPORT
+
+    ready = status == "ready"
+    payload = _report_payload(
+        status=status,
+        ready=ready,
+        skillkit=skillkit,
+        repo_state=repo_state,
+        skills=catalog,
+        next_value=next_value,
+        problems=problems,
+    )
+    console.emit(args.json, payload, "\n".join(_report_lines(payload)))
+    return code
+
+
+def cmd_catalog(args: Any) -> int:
+    catalog = build_catalog(REPO_ROOT)
+    payload = {
+        "ok": True,
+        "name": SLUG,
+        "skills": catalog,
+        "recommended_install_order": [item["slug"] for item in catalog],
+        "skills_installed_by_bootstrap": [],
+    }
+    console.emit(args.json, payload, "\n".join(_catalog_lines(catalog)))
+    return console.EXIT_OK
+
+
+def cmd_gate(args: Any) -> int:
+    try:
+        paths.shared_root(args.shared_root)
+    except paths.PathError:
+        print(json.dumps({"wakeAgent": True, "reason": "shared_root_needed"}, ensure_ascii=True))
+        return console.EXIT_OK
+    try:
+        status_result = install_mod.status(shared_root=args.shared_root)
+    except (install_mod.InstallError, OSError):
+        print(json.dumps({"wakeAgent": True, "reason": "skillkit_status_error"}, ensure_ascii=True))
+        return console.EXIT_OK
+    repo_state = _repo_state(args.shared_root)
+    catalog = build_catalog(REPO_ROOT)
+    blockers: list[str] = []
+    if not status_result.get("ok"):
+        if status_result.get("status") == "not_installed":
+            blockers.append("skillkit_not_installed")
+        else:
+            blockers.append("skillkit_invalid")
+    elif not status_result.get("up_to_date"):
+        blockers.append("skillkit_out_of_date")
+    if not repo_state["configured"]:
+        blockers.append("setup_required")
+    fp_payload = {
+        "repo": _repo_fingerprint(REPO_ROOT),
+        "skillkit": {
+            "status": status_result.get("status"),
+            "version": status_result.get("version"),
+            "skillkit_api": status_result.get("skillkit_api"),
+            "up_to_date": bool(status_result.get("up_to_date")),
+        },
+        "skills": [
+            {
+                "slug": item["slug"],
+                "version": item.get("version"),
+                "summary": item.get("summary"),
+                "commands": sorted(_skill_functions(item)),
+            }
+            for item in catalog
+        ],
+    }
+    gates.run_gate(
+        SLUG,
+        "gate",
+        fingerprint_value=gates.fingerprint(fp_payload),
+        blockers=blockers,
+        force=args.force,
+        read_only=args.gate_status,
+        shared_root=args.shared_root,
+        detail={
+            "skillkit_version": status_result.get("version"),
+            "skills": [item["slug"] for item in catalog],
+        },
+    )
+    return console.EXIT_OK
+
+
+def cmd_verify(args: Any) -> int:
+    try:
+        paths.shared_root(args.shared_root)
+    except paths.PathError as exc:
+        payload = {
+            "ok": False,
+            "status": "not_verified",
+            "problems": [str(exc)],
+            "next": ["pass --shared-root <Shared path> or run bootstrap.py from a host"],
+        }
+        line = f"not verified: {exc}"
+        if args.json:
+            console.print_json(payload)
+        else:
+            print(line)
+        return console.EXIT_DIFF
+    try:
+        status_result = install_mod.status(shared_root=args.shared_root)
+    except (install_mod.InstallError, OSError) as exc:
+        return _error(args, str(exc))
+    repo_state = _repo_state(args.shared_root)
+    problems: list[str] = []
+    if not status_result.get("ok"):
+        problems.extend(
+            status_result.get("problems") or [f"shared library {status_result.get('status')}"]
+        )
+    elif not status_result.get("up_to_date"):
+        problems.append("shared library is out of date; run python3 bootstrap.py")
+    if not repo_state["configured"]:
+        problems.extend(repo_state.get("problems") or ["repo setup missing"])
+    verified = (
+        bool(status_result.get("ok"))
+        and bool(status_result.get("up_to_date"))
+        and bool(repo_state["configured"])
+        and not problems
+    )
+    payload = {
+        "ok": verified,
+        "status": "verified" if verified else "not_verified",
+        "root": str(REPO_ROOT),
+        "skillkit": _skillkit_summary(status_result),
+        "repo_state": repo_state,
+        "problems": problems,
+        "next": [] if verified else ["run: python3 bootstrap.py"],
+    }
+    if verified:
+        line = (
+            f"verified: openbot-generic-skills setup and openbot_skillkit "
+            f"{status_result.get('version')} are up to date"
+        )
+    else:
+        line = "not verified: " + "; ".join(problems)
+    console.emit(args.json, payload, line)
+    return console.EXIT_OK if verified else console.EXIT_DIFF
+
+
+def cmd_uninstall(args: Any) -> int:
+    return uninstall_mod.uninstall(
+        SLUG,
+        shared_root=args.shared_root,
+        yes=bool(args.yes and not args.dry_run),
+        as_json=args.json,
+    )
+
+
+def cmd_selftest(_args: Any) -> int:
+    env = dict(os.environ)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    commands: list[list[str]] = [
+        [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"]
+    ]
+    for item in build_catalog(REPO_ROOT):
+        script = REPO_ROOT / item["path"] / "scripts" / "skill.py"
+        if script.is_file():
+            commands.append([sys.executable, str(script), "selftest"])
+    for command in commands:
+        proc = subprocess.run(command, cwd=str(REPO_ROOT), env=env)
+        if proc.returncode != 0:
+            return console.EXIT_ERROR
+    return console.EXIT_OK
+
+
+def _add_shared_args(child: console.Parser, *, json_flag: bool = True) -> None:
+    child.add_argument("--shared-root", help="the host's Shared folder holding openbot-config")
+    if json_flag:
+        child.add_argument("--json", action="store_true")
 
 
 def build_parser() -> console.Parser:
     parser = console.Parser(
         prog="bootstrap.py",
-        description="Install or inspect the shared openbot_skillkit (default command: install)",
+        description="openbot-generic-skills repository entry point (skill-like contract)",
         epilog=(
-            "examples: python3 bootstrap.py | "
+            "default command: setup | examples: python3 bootstrap.py | "
             "python3 bootstrap.py --shared-root /path/to/Shared | "
-            "python3 bootstrap.py status"
+            "python3 bootstrap.py status --json | python3 bootstrap.py catalog"
         ),
     )
-    parser.add_argument("--shared-root", help="the host's Shared folder holding openbot-config")
-    parser.add_argument("--json", action="store_true")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    child = sub.add_parser("describe", help=COMMANDS["describe"])
+    child.set_defaults(func=cmd_describe)
+
+    child = sub.add_parser("setup", help=COMMANDS["setup"])
+    _add_shared_args(child)
+    child.set_defaults(func=cmd_setup)
+
+    child = sub.add_parser("status", help=COMMANDS["status"])
+    _add_shared_args(child)
+    child.set_defaults(func=cmd_status)
+
+    child = sub.add_parser("gate", help=COMMANDS["gate"])
+    child.add_argument("--force", action="store_true", help="wake once regardless of state")
+    child.add_argument(
+        "--status",
+        dest="gate_status",
+        action="store_true",
+        help="report the decision without updating state",
+    )
+    child.add_argument("--shared-root", help="the host's Shared folder holding openbot-config")
+    child.set_defaults(func=cmd_gate)
+
+    child = sub.add_parser("catalog", help=COMMANDS["catalog"])
+    child.add_argument("--json", action="store_true")
+    child.set_defaults(func=cmd_catalog)
+
+    child = sub.add_parser("verify", help=COMMANDS["verify"])
+    _add_shared_args(child)
+    child.set_defaults(func=cmd_verify)
+
+    child = sub.add_parser("uninstall", help=COMMANDS["uninstall"])
+    mode = child.add_mutually_exclusive_group()
+    mode.add_argument("--yes", action="store_true", help="delete the managed data folder")
+    mode.add_argument("--dry-run", action="store_true", help="list files only (default)")
+    _add_shared_args(child)
+    child.set_defaults(func=cmd_uninstall)
+
+    child = sub.add_parser("selftest", help=COMMANDS["selftest"])
+    child.set_defaults(func=cmd_selftest)
+
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     console.configure_stdio()
     raw = list(sys.argv[1:] if argv is None else argv)
-    command = "install"
-    if raw and raw[0] in ("install", "status"):
-        command = raw.pop(0)
+    if not raw:
+        raw = ["setup"]
+    elif raw[0] == "install":
+        raw[0] = "setup"
+    elif raw[0] not in KNOWN_COMMANDS and raw[0] not in ("-h", "--help"):
+        raw = ["setup", *raw]
     parser = build_parser()
     args = parser.parse_args(raw)
-    args.command = command
-    return int(cmd_install(args) if command == "install" else cmd_status(args))
+    return int(args.func(args))
 
 
 if __name__ == "__main__":

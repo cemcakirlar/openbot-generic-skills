@@ -1,10 +1,11 @@
 # Working in openbot-generic-skills
 
 This repository is the source of truth for OpenBot's generic capability skills
-and their shared Python library, `openbot_skillkit`. The repository itself is
-the installer entry point: read this file first, then install or update the
-host library before using the skills. Individual skills keep their own
-`SKILL.md`; this file starts the repository-level setup.
+and their shared Python library, `openbot_skillkit`. The repository itself
+works like a skill collection with the standard entry point `bootstrap.py`:
+it handles repository setup, status, gate, verify, catalog, uninstall and
+selftest through `lib/openbot_skillkit`. Individual skills keep their own
+`SKILL.md`; this file starts the repository-level workflow.
 
 ## After clone or pull
 
@@ -17,16 +18,29 @@ python3 bootstrap.py
 - On a standard OpenBot host the script finds the host `Shared` folder itself.
   If it asks, pass `--shared-root <Shared path>`, for example
   `python3 bootstrap.py --shared-root /data/OpenBot/Shared`.
-- The script installs or updates
-  `<Shared>/openbot-skillkit/lib/openbot_skillkit/` and writes
-  `<Shared>/openbot-skillkit/install.json` with file hashes.
-- It is idempotent: an unchanged copy reports `up to date` and is left
+- `setup` is the default command. It installs or updates only
+  `<Shared>/openbot-skillkit/lib/openbot_skillkit/`, writes
+  `<Shared>/openbot-skillkit/install.json` with file hashes, and records this
+  repo skill's own config and manifest under
+  `<Shared>/openbot-config/skills/openbot-generic-skills/`.
+- It is idempotent: an unchanged library reports `up to date` and is left
   untouched. Run it again after every pull that changes
   `lib/openbot_skillkit/`.
-- `python3 bootstrap.py status` checks integrity and whether the host copy
-  matches this checkout. `--json` gives machine-readable output on both
-  commands.
-- No separate skill is needed for this step. The script uses only the Python
+- It then prints the status report: readiness, the skills in this repo with
+  their functions, and the recommended install order.
+- **Report that status to the owner and stop.** Do not install, copy, publish
+  or modify any skill under `.agents/skills/` or `.claude/skills/` unless the
+  owner explicitly names a skill and asks for it. `bootstrap.py` never installs
+  skills.
+- Repository commands follow the same contract as skills: `describe`, `setup`
+  (default), `status`, `gate`, `catalog`, `verify`, `uninstall`, `selftest`.
+  Use `--json` on commands that support it for machine-readable output.
+- `python3 bootstrap.py status` is read-only and reports the shared install,
+  repo setup state and catalog. `verify` exits `3` when the host copy is
+  missing or out of date. `gate` prints the deterministic `wakeAgent` decision.
+  `uninstall` removes only the repo skill's managed data folder, not the host
+  shared library or installed skill copies.
+- No separate skill is needed for setup. The script uses only the Python
   standard library and this checkout.
 
 ## How installed skills find the library
@@ -64,7 +78,9 @@ python3 skills/dokploy-panel-access/scripts/skill.py selftest
 - CI is manual-only so pushes stay fast. Run `gh workflow run ci.yml` (or use
   the Actions tab) for significant changes such as library, bootstrap, skill
   script, test or workflow edits, then check the result.
-- New skills follow the common command contract in `README.md` and include
+- New skills follow the common command contract in `README.md`, include
   `scripts/skillkit_bootstrap.py` so installed copies can find the shared
-  library. Pyrefly diagnostics are disabled repository-wide by `pyrefly.toml`,
-  so no per-skill search-path entries are needed.
+  library, and set an integer `order` in `SKILL.md` frontmatter for the
+  recommended install order. The repository catalog discovers them
+  automatically. Pyrefly diagnostics are disabled repository-wide by
+  `pyrefly.toml`, so no per-skill search-path entries are needed.

@@ -24,9 +24,11 @@ from urllib.parse import parse_qs, urlsplit
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 LIB_DIR = REPO_ROOT / "lib"
-if str(LIB_DIR) not in sys.path:
-    sys.path.insert(0, str(LIB_DIR))
+for _path in (LIB_DIR, REPO_ROOT):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
 
+import bootstrap as repo_bootstrap  # noqa: E402
 from openbot_skillkit import (  # noqa: E402
     config,
     console,
@@ -1003,65 +1005,186 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(updated["status"], "updated")
         self.assertEqual((package / "files.py").read_bytes(), source_file.read_bytes())
 
-    def test_cli_install_status_and_missing_root(self) -> None:
+    def test_repo_entry_point_contract(self) -> None:
         env_vars = self._isolated_env(self.tmp / "home")
         (self.tmp / "home").mkdir()
         work = self.tmp / "work"
         work.mkdir()
-        cli = REPO_ROOT / "bootstrap.py"
+        cli = str(REPO_ROOT / "bootstrap.py")
+        shared = str(self.shared)
 
-        proc = subprocess.run(
-            [sys.executable, str(cli), "status", "--shared-root", str(self.shared), "--json"],
-            env=env_vars,
-            cwd=str(work),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=60,
-        )
+        def run(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [sys.executable, cli, *args],
+                env=env_vars,
+                cwd=str(work),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=90,
+            )
+
+        proc = run("status", "--shared-root", shared, "--json")
         self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
         payload = json.loads(proc.stdout)
         self.assertEqual(payload["status"], "not_installed")
+        self.assertFalse(payload["ready"])
+        self.assertEqual(payload["skills_installed_by_bootstrap"], [])
+        self.assertEqual(payload["recommended_install_order"], ["dokploy-panel-access"])
+        self.assertEqual(payload["skills"][0]["slug"], "dokploy-panel-access")
+        self.assertIn("get", payload["skills"][0]["commands"])
+        self.assertIn("setup", payload["skills"][0]["commands"])
 
-        proc = subprocess.run(
-            [sys.executable, str(cli), "--shared-root", str(self.shared), "--json"],
-            env=env_vars,
-            cwd=str(work),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=60,
-        )
+        proc = run("--shared-root", shared, "--json")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         payload = json.loads(proc.stdout)
-        self.assertEqual(payload["status"], "installed")
-
-        proc = subprocess.run(
-            [sys.executable, str(cli), "status", "--shared-root", str(self.shared), "--json"],
-            env=env_vars,
-            cwd=str(work),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=60,
+        self.assertEqual(payload["status"], "ready")
+        self.assertTrue(payload["ready"])
+        self.assertEqual(payload["skillkit"]["status"], "installed")
+        self.assertTrue(payload["skillkit"]["up_to_date"])
+        self.assertEqual(payload["skillkit"]["skillkit_api"], 1)
+        self.assertEqual(payload["skills_installed_by_bootstrap"], [])
+        self.assertEqual(payload["recommended_install_order"], ["dokploy-panel-access"])
+        config_file = self.shared / "openbot-config" / "skills" / "openbot-generic-skills" / "config.json"
+        manifest_file = self.shared / "openbot-config" / "skills" / "openbot-generic-skills" / "manifest.json"
+        self.assertTrue(config_file.is_file())
+        self.assertTrue(manifest_file.is_file())
+        self.assertEqual(
+            sorted(path.name for path in (self.shared / "openbot-config" / "skills").iterdir()),
+            ["openbot-generic-skills"],
         )
+        self.assertFalse((work / ".agents").exists())
+        self.assertFalse((work / ".claude").exists())
+
+        config_before = config_file.read_text(encoding="utf-8")
+        manifest_before = manifest_file.read_text(encoding="utf-8")
+        proc = run("--shared-root", shared, "--json")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         payload = json.loads(proc.stdout)
-        self.assertTrue(payload["up_to_date"])
+        self.assertEqual(payload["status"], "ready")
+        self.assertEqual(payload["skillkit"]["status"], "up_to_date")
+        self.assertEqual(config_file.read_text(encoding="utf-8"), config_before)
+        self.assertEqual(manifest_file.read_text(encoding="utf-8"), manifest_before)
 
-        proc = subprocess.run(
-            [sys.executable, str(cli), "--json"],
-            env=env_vars,
-            cwd=str(work),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=60,
+        proc = run("status", "--shared-root", shared, "--json")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertEqual(payload["status"], "ready")
+        self.assertTrue(payload["skillkit"]["up_to_date"])
+
+        proc = run("describe")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        described = json.loads(proc.stdout)
+        self.assertEqual(described["name"], "openbot-generic-skills")
+        self.assertFalse(described["automatic_skill_install"])
+        self.assertEqual(
+            set(described["commands"]),
+            {"describe", "setup", "status", "gate", "catalog", "verify", "uninstall", "selftest"},
         )
+        self.assertEqual(described["recommended_install_order"], ["dokploy-panel-access"])
+        self.assertEqual(described["skillkit"]["source"], "repo")
+        self.assertEqual(described["skillkit"]["api"], 1)
+
+        proc = run("catalog", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        catalog = json.loads(proc.stdout)
+        self.assertEqual(catalog["recommended_install_order"], ["dokploy-panel-access"])
+        self.assertIn("get", catalog["skills"][0]["commands"])
+        self.assertEqual(catalog["skills_installed_by_bootstrap"], [])
+
+        proc = run("verify", "--shared-root", shared, "--json")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["status"], "verified")
+
+        proc = run("gate", "--shared-root", shared)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(
+            json.loads(proc.stdout.strip().splitlines()[-1]),
+            {"wakeAgent": True, "reason": "first_run"},
+        )
+        proc = run("gate", "--shared-root", shared)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(
+            json.loads(proc.stdout.strip().splitlines()[-1]),
+            {"wakeAgent": False, "reason": "unchanged"},
+        )
+        gate_file = self.shared / "openbot-config" / "skills" / "openbot-generic-skills" / "state" / "gate.json"
+        gate_before = gate_file.read_text(encoding="utf-8")
+        proc = run("gate", "--shared-root", shared, "--status", "--force")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(
+            json.loads(proc.stdout.strip().splitlines()[-1]),
+            {"wakeAgent": True, "reason": "forced"},
+        )
+        self.assertEqual(gate_file.read_text(encoding="utf-8"), gate_before)
+
+        installed_file = self.shared / "openbot-skillkit" / "lib" / "openbot_skillkit" / "files.py"
+        installed_file.write_bytes(installed_file.read_bytes() + b"\n# tampered\n")
+        proc = run("verify", "--shared-root", shared, "--json")
+        self.assertEqual(proc.returncode, 3, proc.stdout + proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["status"], "not_verified")
+        proc = run("gate", "--shared-root", shared)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        decision = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertTrue(decision["wakeAgent"])
+        self.assertEqual(decision["reason"], "skillkit_invalid")
+        proc = run("setup", "--shared-root", shared, "--json")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["skillkit"]["status"], "updated")
+        proc = run("verify", "--shared-root", shared, "--json")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+        proc = run("uninstall", "--shared-root", shared)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(config_file.is_file())
+        self.assertIn("dry run", proc.stdout)
+        proc = run("uninstall", "--shared-root", shared, "--yes")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertFalse(config_file.exists())
+        self.assertTrue((self.shared / "openbot-skillkit" / "install.json").is_file())
+        self.assertTrue(installed_file.is_file())
+        proc = run("status", "--shared-root", shared, "--json")
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["status"], "setup_required")
+
+        proc = run("--json")
         self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
         payload = json.loads(proc.stdout)
         self.assertEqual(payload["status"], "shared_root_needed")
         self.assertIn("bootstrap.py --shared-root", payload["ask"])
+
+        proc = run("gate")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(
+            json.loads(proc.stdout.strip().splitlines()[-1]),
+            {"wakeAgent": True, "reason": "shared_root_needed"},
+        )
+
+    def test_catalog_order_and_fallback_summaries(self) -> None:
+        mini = self.tmp / "mini-repo"
+        skills = mini / "skills"
+        (skills / "b-skill").mkdir(parents=True)
+        (skills / "a-skill").mkdir(parents=True)
+        (skills / "c-skill").mkdir(parents=True)
+        (skills / "ignored").mkdir(parents=True)
+        (skills / "b-skill" / "SKILL.md").write_text(
+            "---\nname: beta\norder: 20\ndescription: \"Second skill. More detail.\"\n---\n# Beta\n",
+            encoding="utf-8",
+        )
+        (skills / "a-skill" / "SKILL.md").write_text(
+            "---\nname: alpha\norder: 10\ndescription: First skill. More detail.\n---\n# Alpha\n",
+            encoding="utf-8",
+        )
+        (skills / "c-skill" / "SKILL.md").write_text(
+            "---\nname: gamma\norder: 10\ndescription: Also first.\n---\n# Gamma\n",
+            encoding="utf-8",
+        )
+        (skills / "ignored" / "README.md").write_text("no skill file\n", encoding="utf-8")
+        catalog = repo_bootstrap.build_catalog(mini)
+        self.assertEqual([item["slug"] for item in catalog], ["a-skill", "c-skill", "b-skill"])
+        self.assertEqual(catalog[0]["summary"], "First skill.")
+        self.assertEqual(catalog[2]["summary"], "Second skill.")
+        self.assertEqual(catalog[0]["path"], "skills/a-skill")
 
     def test_status_rejects_unsafe_manifest(self) -> None:
         install_mod.install(shared_root=self.shared, source=self.source)

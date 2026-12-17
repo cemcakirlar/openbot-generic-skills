@@ -8,8 +8,9 @@ when interpretation or wording is actually needed.
 
 ```text
 openbot-generic-skills/
-├── AGENTS.md                        # repository entry point: run bootstrap after pull
-├── bootstrap.py                     # install/status the shared library on a host
+├── AGENTS.md                        # agent entry point: run bootstrap, report, stop
+├── SKILL.md                         # repository skill signature and command guide
+├── bootstrap.py                     # repo entry point: setup/status/catalog/gate/verify...
 ├── pyrefly.toml                     # Pyrefly navigation only (diagnostics off)
 ├── pyrightconfig.json               # Pylance/Pyright type checking off
 ├── .github/workflows/ci.yml
@@ -55,25 +56,52 @@ Modules are grouped by concept and boundary, not by query/action folders. The
 query/action distinction stays in function names: `load`/`save`,
 `read_state`/`write_state`, `get`/`post`, `inspect`/`uninstall`.
 
+## Repository entry point
+
+The repository itself behaves like a skill collection using the same shared
+library and command contract. Its entry point is the root `bootstrap.py`, and
+its own managed state lives at
+`<Shared>/openbot-config/skills/openbot-generic-skills/`.
+
+```bash
+python3 bootstrap.py                 # default: setup, install/update library and report
+python3 bootstrap.py --shared-root /path/to/Shared
+python3 bootstrap.py status --json   # readiness, setup state and catalog
+python3 bootstrap.py catalog --json  # skills, functions and install order
+python3 bootstrap.py verify          # 0 verified, 3 mismatch
+python3 bootstrap.py gate [--status] [--force]
+python3 bootstrap.py uninstall [--dry-run | --yes]
+python3 bootstrap.py selftest
+```
+
+`setup` installs or updates only the shared library, records this repo skill's
+config and manifest, then prints a report: ready state, shared library status,
+the skills in the repo with their functions, and the recommended install order.
+It never installs, copies or publishes any skill. `AGENTS.md` tells an agent to
+run it after clone or pull, report that status to the owner, and stop until the
+owner asks for a specific skill.
+
+The catalog scans `skills/*/SKILL.md` frontmatter for `name`, `description` and
+integer `order`, and runs each skill's `scripts/skill.py describe` for its
+version, summary and functions. Skills are listed by ascending `order`, then
+slug.
+
+`uninstall` removes only the repository skill's managed config/state folder.
+The host shared library at `<Shared>/openbot-skillkit/` and any installed skill
+copies under `.agents/skills/` or `.claude/skills/` stay untouched.
+
 ## Shared library on the host
 
 OpenBot copies only each skill folder into an agent's `.agents/skills/<slug>/`
 or `.claude/skills/<slug>/`; the repository's `lib/` is not copied. The
-repository therefore acts as a small installer, with `AGENTS.md` as its entry
-point: any agent that clones or pulls the repo runs the root `bootstrap.py`
-before using the skills.
+repository therefore acts as a small installer for the shared library, with
+`AGENTS.md` as the agent entry point and `bootstrap.py` as its skill-like CLI.
 
-```bash
-python3 bootstrap.py                 # install or update on the host
-python3 bootstrap.py --shared-root /path/to/Shared
-python3 bootstrap.py status --json   # check integrity and freshness
-```
-
-`bootstrap.py` copies the package to
+`bootstrap.py setup` copies the package to
 `<Shared>/openbot-skillkit/lib/openbot_skillkit/` and writes
 `<Shared>/openbot-skillkit/install.json` with file hashes. It swaps a staged
 copy into place and leaves an unchanged install untouched. No separate skill is
-needed for installation.
+needed for installation, and no skill is installed by bootstrap.
 
 Every skill ships `scripts/skillkit_bootstrap.py` and resolves the shared
 package in this order:
@@ -137,10 +165,12 @@ python3 skills/dokploy-panel-access/scripts/skill.py selftest
 Both suites are offline. They create temporary shared roots, strip real Dokploy
 and OpenBot environment variables, point vault lookup at a temporary folder, use
 a fake HTTP server on `127.0.0.1` with a fake key, and install the shared
-library into temporary host trees. They also copy the skill outside the
-repository to prove that host-installed skills resolve the shared package, ask
-for `bootstrap.py` when it is missing, reject an invalid override, and reject
-an incompatible `SKILLKIT_API`.
+library into temporary host trees. They also cover the repository entry point
+(setup/status/catalog/describe/gate/verify/uninstall, catalog ordering and
+keeping skill copies untouched), copy the skill outside the repository to prove
+that host-installed skills resolve the shared package, ask for `bootstrap.py`
+when it is missing, reject an invalid override, and reject an incompatible
+`SKILLKIT_API`.
 
 ## CI
 

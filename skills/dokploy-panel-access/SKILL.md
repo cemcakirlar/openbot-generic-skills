@@ -1,5 +1,6 @@
 ---
 name: dokploy-panel-access
+order: 10
 description: "Call the Dokploy panel API with a saved panel address and an API key resolved from the OpenBot vault or environment. Use when the owner asks to inspect or operate a Dokploy panel, to find which panel endpoints and fields are available, or to set up Dokploy API access, without creating database or application resources on its own."
 ---
 
