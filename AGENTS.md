@@ -4,7 +4,7 @@ This repository is the source of truth for OpenBot's generic capability skills
 and their shared Python library, `openbot_skillkit`. The repository itself
 works like a skill collection with the standard entry point `bootstrap.py`:
 it handles repository setup, status, gate, doctor, verify, catalog,
-install-guide, refresh-guide, uninstall and selftest through
+availability, install-guide, refresh-guide, uninstall and selftest through
 `lib/openbot_skillkit` and `doctor.py`.
 Individual skills keep their own `SKILL.md`; this file starts the
 repository-level workflow.
@@ -58,9 +58,9 @@ python3 bootstrap.py
   owner explicitly names a skill and asks for it. `bootstrap.py` never installs
   skills.
 - Repository commands follow the same contract as skills: `describe`, `setup`
-  (default), `status`, `gate`, `doctor`, `catalog`, `install-guide`,
-  `refresh-guide`, `verify`, `uninstall`, `selftest`. Use `--json` on commands
-  that support it for machine-readable output.
+  (default), `status`, `gate`, `doctor`, `catalog`, `availability`,
+  `install-guide`, `refresh-guide`, `verify`, `uninstall`, `selftest`. Use
+  `--json` on commands that support it for machine-readable output.
 - `python3 bootstrap.py status` is read-only and reports the shared install,
   repo setup state and catalog. `verify` exits `3` when the host copy is
   missing or out of date. `gate` prints the deterministic `wakeAgent` decision.
@@ -78,6 +78,57 @@ python3 bootstrap.py
   standard library and this checkout. If this checkout's own `lib/` source is
   missing or broken, `bootstrap.py` prints `ASK:` (or JSON with `--json`) with
   recovery options and exits `2` without changing anything.
+
+## Answering "what skills exist" and "what is not installed"
+
+When the owner asks `yeni ne skill var`, `hangi skilller var`, "what skills are
+in the repo" or similar, run `python3 bootstrap.py catalog --json` and answer
+only from that repository catalog, in recommended install order. Do not claim a
+skill is installed just because it is in the catalog.
+
+When the owner asks `kurulu olmayan ne skill var`, `hangi skilller kurulu değil`,
+"what is missing" or similar, run:
+
+```bash
+python3 bootstrap.py availability --json
+```
+
+It reads this agent workspace's `.openbot/skills-lock.json` from the workspace
+that holds the checkout (pass `--workspace <workspace path>` or `--lock <path>`
+when the checkout is elsewhere). Report:
+
+- `not_installed_slugs`: repo skills that are absent from this workspace;
+- `installed_different_slugs`: repo skills that are installed but whose file
+  hashes do not match the current repo checkout (an older revision or another
+  source), so refresh them through OpenBot local skill tools only if the owner
+  wants this repo version;
+- `installed_matching_slugs`: repo skills matching this checkout;
+- `other_installed_slugs`: installed skills that are not from this repo.
+
+If `availability` answers `workspace_needed` or `lock_missing`, ask for the
+agent workspace path or pass `--workspace`. Never guess installed state from
+memory or from `openbot.list_local_skills` alone; that lists the shared local
+library, not what is installed in this workspace. Do not install or refresh any
+skill unless the owner asks for it.
+
+## Hindsight skills
+
+This repo carries three separate generic skills generated around the shared
+`lib/openbot_skillkit/integrations/hindsight.py` client:
+
+- `hindsight-memory`: agent behavior rules, bank id from workspace `AGENTS.md`;
+- `hindsight-setup`: operator-only host onboarding; asks the owner for a
+  Hindsight base URL reachable from the target host instead of assuming Docker
+  or a fixed service name, probes `/health` and banks, then guides MCP, bank
+  creation, template import, skill install and verification;
+- `hindsight-value-check`: read-only deterministic memory quality, cost and
+  stale-fact audit with golden questions.
+
+Each has its own `SKILL.md`, `scripts/skill.py`, `scripts/selftest.py` and
+`scripts/skillkit_bootstrap.py`. Install or refresh them only with OpenBot local
+skill tools through `install-guide` / `refresh-guide`, like any other skill in
+this repo. The refresh phrase flow works for them too, for example
+`hindsight-value-check skill son sürümü al`.
 
 ## Installing a skill (OpenBot local skill tools only)
 

@@ -22,6 +22,12 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Dokploy skill selftest
         run: python skills/dokploy-panel-access/scripts/skill.py selftest
+      - name: Hindsight memory selftest
+        run: python skills/hindsight-memory/scripts/skill.py selftest
+      - name: Hindsight setup selftest
+        run: python skills/hindsight-setup/scripts/skill.py selftest
+      - name: Hindsight value-check selftest
+        run: python skills/hindsight-value-check/scripts/skill.py selftest
       - name: Genericness gate
         run: python bootstrap.py doctor
 
@@ -41,5 +47,11 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Dokploy skill selftest
         run: python skills/dokploy-panel-access/scripts/skill.py selftest
+      - name: Hindsight memory selftest
+        run: python skills/hindsight-memory/scripts/skill.py selftest
+      - name: Hindsight setup selftest
+        run: python skills/hindsight-setup/scripts/skill.py selftest
+      - name: Hindsight value-check selftest
+        run: python skills/hindsight-value-check/scripts/skill.py selftest
       - name: Genericness gate
         run: python bootstrap.py doctor

@@ -10,7 +10,7 @@ when interpretation or wording is actually needed.
 openbot-generic-skills/
 ├── AGENTS.md                        # agent entry point: run bootstrap, report, stop
 ├── SKILL.md                         # repository skill signature and command guide
-├── bootstrap.py                     # repo entry point: setup/status/catalog/gate/doctor/verify...
+├── bootstrap.py                     # repo entry point: setup/status/catalog/availability/gate/doctor...
 ├── doctor.py                        # genericness and portability gate for repository files
 ├── pyrefly.toml                     # Pyrefly navigation only (diagnostics off)
 ├── pyrightconfig.json               # Pylance/Pyright type checking off
@@ -28,13 +28,13 @@ openbot-generic-skills/
 │   ├── sqlite_ro.py                 # read-only SQLite through Path.as_uri()
 │   ├── uninstall.py                 # safe per-skill data folder removal
 │   ├── install.py                   # install/status the host shared copy
-│   └── integrations/dokploy.py      # Dokploy panel API client
-├── skills/dokploy-panel-access/     # pilot skill
-│   ├── SKILL.md
-│   ├── config.example.json
-│   ├── references/api.md
-│   └── scripts/skill.py, selftest.py, skillkit_bootstrap.py
-└── tests/                           # library, doctor tests and gate fixtures on all platforms
+│   └── integrations/                # dokploy.py panel client, hindsight.py API/bank helpers
+├── skills/
+│   ├── dokploy-panel-access/        # Dokploy API skill
+│   ├── hindsight-memory/            # agent memory behavior, bank from AGENTS.md
+│   ├── hindsight-setup/             # operator onboarding + checklist/template
+│   └── hindsight-value-check/       # read-only memory quality/cost audit
+└── tests/                           # library, Hindsight integration, doctor tests and fixtures
 ```
 
 ## Common command contract
@@ -127,6 +127,7 @@ python3 bootstrap.py --shared-root /path/to/Shared
 python3 bootstrap.py setup --repo-url <url> --repo-path developer/openbot-generic-skills
 python3 bootstrap.py status --json   # readiness, setup state and catalog
 python3 bootstrap.py catalog --json  # skills, functions and install order
+python3 bootstrap.py availability --json  # repo catalog vs workspace install state
 python3 bootstrap.py install-guide dokploy-panel-access --json
 python3 bootstrap.py refresh-guide dokploy-panel-access --json
 python3 bootstrap.py doctor          # genericness gate: 0 clean, 1 findings
@@ -153,6 +154,40 @@ The host shared library at `<Shared>/openbot-skillkit/` and any installed skill
 copies under `.agents/skills/` or `.claude/skills/` stay untouched. For a full
 cleanup, remove installed skill copies first, then the shared library; deleting
 the shared library first breaks installed skills until bootstrap runs again.
+
+## Catalog and install-state questions
+
+`catalog --json` lists the repository's skills in recommended install order.
+`availability --json` answers what is missing or differs in one agent workspace:
+it reads `<workspace>/.openbot/skills-lock.json` (pass `--workspace PATH` or
+`--lock PATH` when needed), hashes each repo skill folder and reports
+`not_installed_slugs`, `installed_different_slugs` (installed from an older or
+different source), `installed_matching_slugs` and `other_installed_slugs`.
+Agents use `catalog` for questions like "yeni ne skill var" and `availability`
+for "kurulu olmayan ne skill var"; neither command installs or refreshes
+anything by itself.
+
+## Hindsight skills
+
+Three focused skills share `lib/openbot_skillkit/integrations/hindsight.py`:
+
+- **`hindsight-memory`**: long-term memory behavior rules; the bank id comes
+  from the agent workspace `AGENTS.md` section `## Hindsight memory`. The
+  deterministic CLI verifies assignment, gate and manifest; no host config keys.
+- **`hindsight-setup`**: operator-only host onboarding. It asks the owner (or
+  reads config/env) for a Hindsight base URL reachable from the target host,
+  probes `/health` and banks with `probe`/`setup`, and provides `banks`,
+  `create-bank` (dry-run supported) and `import-template` (dry-run supported).
+  It does not assume Docker, a single service name, or a fixed network layout.
+  Optional Bearer auth uses `api_key_env` from the environment or OpenBot Vault.
+- **`hindsight-value-check`**: deterministic read-only quality, cost and
+  stale-fact audit (`report`), with setup, status, gate, verify, uninstall and
+  offline selftest. Config lives under
+  `<Shared>/openbot-config/skills/hindsight-value-check/` with
+  `golden-questions.json` and probe state.
+
+Each skill folder is installable only through OpenBot local skill tools using
+`install-guide` / `refresh-guide`; bootstrap never installs them.
 
 ## Genericness gate (`doctor`)
 
@@ -266,6 +301,9 @@ Run locally from the repository root:
 ```bash
 python3 -m unittest discover -s tests -v
 python3 skills/dokploy-panel-access/scripts/skill.py selftest
+python3 skills/hindsight-memory/scripts/skill.py selftest
+python3 skills/hindsight-setup/scripts/skill.py selftest
+python3 skills/hindsight-value-check/scripts/skill.py selftest
 python3 bootstrap.py doctor
 ```
 
@@ -290,7 +328,7 @@ from the Actions tab or with:
 gh workflow run ci.yml
 ```
 
-It runs the library tests, the Dokploy skill selftest and
+It runs the library tests, every skill's offline selftest and
 `python bootstrap.py doctor` on Linux, Windows and macOS. On a public
 repository standard GitHub-hosted runners are free for every operating system;
 on a private

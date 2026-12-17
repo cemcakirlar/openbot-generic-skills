@@ -1037,7 +1037,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(payload["status"], "not_installed")
         self.assertFalse(payload["ready"])
         self.assertEqual(payload["skills_installed_by_bootstrap"], [])
-        self.assertEqual(payload["recommended_install_order"], ["dokploy-panel-access"])
+        self.assertEqual(payload["recommended_install_order"], ["dokploy-panel-access", "hindsight-memory", "hindsight-setup", "hindsight-value-check"])
         self.assertEqual(payload["skills"][0]["slug"], "dokploy-panel-access")
         self.assertIn("get", payload["skills"][0]["commands"])
         self.assertIn("setup", payload["skills"][0]["commands"])
@@ -1060,7 +1060,7 @@ class InstallTests(unittest.TestCase):
         self.assertTrue(payload["skillkit"]["up_to_date"])
         self.assertEqual(payload["skillkit"]["skillkit_api"], 1)
         self.assertEqual(payload["skills_installed_by_bootstrap"], [])
-        self.assertEqual(payload["recommended_install_order"], ["dokploy-panel-access"])
+        self.assertEqual(payload["recommended_install_order"], ["dokploy-panel-access", "hindsight-memory", "hindsight-setup", "hindsight-value-check"])
         config_file = self.shared / "openbot-config" / "skills" / "openbot-generic-skills" / "config.json"
         manifest_file = self.shared / "openbot-config" / "skills" / "openbot-generic-skills" / "manifest.json"
         self.assertTrue(config_file.is_file())
@@ -1106,6 +1106,7 @@ class InstallTests(unittest.TestCase):
                 "gate",
                 "doctor",
                 "catalog",
+                "availability",
                 "install-guide",
                 "refresh-guide",
                 "verify",
@@ -1113,7 +1114,7 @@ class InstallTests(unittest.TestCase):
                 "selftest",
             },
         )
-        self.assertEqual(described["recommended_install_order"], ["dokploy-panel-access"])
+        self.assertEqual(described["recommended_install_order"], ["dokploy-panel-access", "hindsight-memory", "hindsight-setup", "hindsight-value-check"])
         self.assertEqual(described["config_keys"], ["repo_url", "repo_path"])
         self.assertEqual(described["install_guidance"]["method"], "openbot-local-skill-tools")
         self.assertEqual(described["skillkit"]["source"], "repo")
@@ -1137,12 +1138,81 @@ class InstallTests(unittest.TestCase):
         proc = run("catalog", "--json")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         catalog = json.loads(proc.stdout)
-        self.assertEqual(catalog["recommended_install_order"], ["dokploy-panel-access"])
+        self.assertEqual(catalog["recommended_install_order"], ["dokploy-panel-access", "hindsight-memory", "hindsight-setup", "hindsight-value-check"])
         self.assertIn("get", catalog["skills"][0]["commands"])
         self.assertEqual(catalog["skills_installed_by_bootstrap"], [])
         self.assertEqual(catalog["install_guidance"]["method"], "openbot-local-skill-tools")
         self.assertIn("workspace_relative_path", catalog["skills"][0])
         self.assertIn("absolute_path", catalog["skills"][0])
+        self.assertEqual([item["slug"] for item in catalog["skills"]], [
+            "dokploy-panel-access",
+            "hindsight-memory",
+            "hindsight-setup",
+            "hindsight-value-check",
+        ])
+
+        availability_workspace = self.tmp / "AgentWorkspace"
+        lock_dir = availability_workspace / ".openbot"
+        lock_dir.mkdir(parents=True)
+        (lock_dir / "skills-lock.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "skills": {
+                        "local-skill-old": {
+                            "skillId": "local-skill-old",
+                            "slug": "dokploy-panel-access",
+                            "name": "dokploy-panel-access",
+                            "version": 2,
+                            "files": {"SKILL.md": "0" * 64},
+                        },
+                        "other-skill": {
+                            "skillId": "other-skill",
+                            "slug": "some-other-skill",
+                            "name": "some-other-skill",
+                            "version": 1,
+                            "files": {"SKILL.md": "0" * 64},
+                        },
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        proc = run("availability", "--workspace", str(availability_workspace), "--json")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        availability = json.loads(proc.stdout)
+        self.assertTrue(availability["ok"])
+        self.assertEqual(availability["not_installed_slugs"], [
+            "hindsight-memory",
+            "hindsight-setup",
+            "hindsight-value-check",
+        ])
+        self.assertEqual(availability["installed_different_slugs"], ["dokploy-panel-access"])
+        self.assertEqual(availability["installed_matching_slugs"], [])
+        self.assertEqual(availability["other_installed_slugs"], ["some-other-skill"])
+        self.assertEqual(availability["recommended_install_order"], [
+            "dokploy-panel-access",
+            "hindsight-memory",
+            "hindsight-setup",
+            "hindsight-value-check",
+        ])
+
+        proc = run("availability", "--workspace", str(availability_workspace))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("not installed:", proc.stdout)
+        self.assertIn("hindsight-value-check", proc.stdout)
+        self.assertIn("installed from a different source", proc.stdout)
+
+        proc = run("availability", "--workspace", str(self.tmp / "missing-workspace"), "--json")
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["status"], "lock_missing")
+
+        bad_workspace = self.tmp / "BadWorkspace"
+        (bad_workspace / ".openbot").mkdir(parents=True)
+        (bad_workspace / ".openbot" / "skills-lock.json").write_text("{bad", encoding="utf-8")
+        proc = run("availability", "--workspace", str(bad_workspace), "--json")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["status"], "invalid_lock")
 
         proc = run("install-guide", "dokploy-panel-access", "--json")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)

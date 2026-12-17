@@ -10,6 +10,7 @@ Run from a clone of openbot-generic-skills:
     python3 bootstrap.py --shared-root PATH
     python3 bootstrap.py status --json
     python3 bootstrap.py catalog --json
+    python3 bootstrap.py availability [--workspace PATH] [--json]
     python3 bootstrap.py install-guide <slug> --json
     python3 bootstrap.py refresh-guide <slug> --json
     python3 bootstrap.py verify
@@ -91,7 +92,7 @@ import doctor as doctor_mod  # noqa: E402
 
 
 SLUG = "openbot-generic-skills"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 SUMMARY = (
     "Set up the shared openbot_skillkit on this host, report repository readiness "
     "with the skill catalog and recommended install order, and wait for the owner "
@@ -104,6 +105,7 @@ COMMANDS = {
     "gate": "deterministic wake decision: missing or stale setup or changed repo state",
     "doctor": "genericness and portability gate for repository files and host config leakage",
     "catalog": "list skills in this repo with functions and recommended install order",
+    "availability": "show repo skills and which are installed, missing or different in this workspace",
     "install-guide": "print the OpenBot local skill tool steps for a repo skill without copying files",
     "refresh-guide": "print the pull, bootstrap and OpenBot local skill tool steps to refresh an installed repo skill",
     "verify": "re-read the shared install and repo setup to confirm they are ready",
@@ -123,6 +125,7 @@ KNOWN_COMMANDS = (
     "gate",
     "doctor",
     "catalog",
+    "availability",
     "install-guide",
     "refresh-guide",
     "verify",
@@ -637,6 +640,7 @@ def _report_lines(payload: dict[str, Any]) -> list[str]:
         "openbot.revise_skill with the workspace-relative skill folder); never copy files "
         "into .agents/skills or .claude/skills"
     )
+    lines.append("installed vs repo inventory: run python3 bootstrap.py availability --json")
     lines.extend(_catalog_lines(list(payload.get("skills") or [])))
     next_value = payload.get("next")
     if isinstance(next_value, str) and next_value:
@@ -825,6 +829,238 @@ def cmd_status(args: Any) -> int:
     return code
 
 
+def _skill_folder_hashes(folder: pathlib.Path) -> dict[str, str]:
+    hashes: dict[str, str] = {}
+    if not folder.is_dir():
+        return hashes
+    for current, dirnames, filenames in os.walk(folder, followlinks=False):
+        dirnames[:] = sorted(name for name in dirnames if name != "__pycache__")
+        for filename in sorted(filenames):
+            if filename.endswith((".pyc", ".pyo")) or filename in (".DS_Store", "Thumbs.db"):
+                continue
+            path = pathlib.Path(current) / filename
+            if path.is_symlink() or not path.is_file():
+                continue
+            try:
+                rel = path.relative_to(folder).as_posix()
+                hashes[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+            except OSError:
+                continue
+    return hashes
+
+
+def _lock_skill_entries(data: Any) -> dict[str, dict[str, Any]]:
+    raw = data.get("skills") if isinstance(data, dict) else None
+    entries: list[dict[str, Any]] = []
+    if isinstance(raw, dict):
+        for key, value in raw.items():
+            if isinstance(value, dict):
+                item = dict(value)
+                item.setdefault("skillId", key)
+                entries.append(item)
+    elif isinstance(raw, list):
+        entries = [dict(item) for item in raw if isinstance(item, dict)]
+    result: dict[str, dict[str, Any]] = {}
+    for item in entries:
+        slug = item.get("slug") or item.get("name")
+        if not isinstance(slug, str) or not slug:
+            continue
+        files = item.get("files")
+        result[slug] = {
+            "slug": slug,
+            "name": item.get("name") or slug,
+            "skill_id": item.get("skillId") or item.get("id"),
+            "version": item.get("version"),
+            "version_id": item.get("versionId"),
+            "description": item.get("description") or "",
+            "files": files if isinstance(files, dict) else None,
+        }
+    return result
+
+
+def _availability_payload(
+    workspace: str | os.PathLike[str] | None = None,
+    lock_file: str | os.PathLike[str] | None = None,
+    repo_root: str | os.PathLike[str] = REPO_ROOT,
+) -> tuple[dict[str, Any], int]:
+    if lock_file:
+        lock_path = pathlib.Path(lock_file).expanduser().resolve()
+        if workspace:
+            workspace_path: pathlib.Path | None = pathlib.Path(workspace).expanduser().resolve()
+        elif lock_path.parent.name == ".openbot":
+            workspace_path = lock_path.parent.parent
+        else:
+            workspace_path = lock_path.parent
+    else:
+        if workspace:
+            workspace_path = pathlib.Path(workspace).expanduser().resolve()
+        else:
+            workspace_path = _workspace_root(repo_root)
+        if workspace_path is None:
+            ask = (
+                "where is the agent workspace holding .openbot/skills-lock.json? "
+                "Run: python3 bootstrap.py availability --workspace <workspace path>"
+            )
+            return (
+                {
+                    "ok": False,
+                    "status": "workspace_needed",
+                    "ask": ask,
+                    "next": ["pass --workspace <workspace path> or --lock <skills-lock.json path>"],
+                },
+                console.EXIT_NEEDS_INPUT,
+            )
+        lock_path = workspace_path / ".openbot" / "skills-lock.json"
+    if not lock_path.is_file():
+        ask = (
+            f"no skills-lock.json found at {lock_path}; pass the agent workspace with "
+            "--workspace <workspace path> or the lock file with --lock <path>"
+        )
+        return (
+            {
+                "ok": False,
+                "status": "lock_missing",
+                "workspace": str(workspace_path) if workspace_path else None,
+                "lock_file": str(lock_path),
+                "ask": ask,
+                "next": ["pass --workspace <workspace path> or --lock <skills-lock.json path>"],
+            },
+            console.EXIT_NEEDS_INPUT,
+        )
+    try:
+        lock_data = json.loads(lock_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return (
+            {
+                "ok": False,
+                "status": "invalid_lock",
+                "workspace": str(workspace_path) if workspace_path else None,
+                "lock_file": str(lock_path),
+                "error": f"skills-lock.json is not valid JSON: {exc}",
+            },
+            console.EXIT_ERROR,
+        )
+    if not isinstance(lock_data, dict) or not isinstance(lock_data.get("skills"), (dict, list)):
+        return (
+            {
+                "ok": False,
+                "status": "invalid_lock",
+                "workspace": str(workspace_path) if workspace_path else None,
+                "lock_file": str(lock_path),
+                "error": "skills-lock.json must hold a skills object or list",
+            },
+            console.EXIT_ERROR,
+        )
+    installed = _lock_skill_entries(lock_data)
+    catalog = build_catalog(repo_root)
+    repo_skills: list[dict[str, Any]] = []
+    not_installed: list[dict[str, Any]] = []
+    installed_matching: list[dict[str, Any]] = []
+    installed_different: list[dict[str, Any]] = []
+    repo_slugs: set[str] = set()
+    for item in catalog:
+        slug = str(item["slug"])
+        repo_slugs.add(slug)
+        base = {
+            "slug": slug,
+            "name": item.get("name") or slug,
+            "version": item.get("version"),
+            "summary": item.get("summary") or "",
+            "path": item.get("path"),
+            "workspace_relative_path": item.get("workspace_relative_path"),
+        }
+        entry = installed.get(slug) or installed.get(str(item.get("name") or ""))
+        if entry is None:
+            record = {**base, "installed": False, "install_state": "not_installed"}
+            repo_skills.append({**record, "matches_repo_source": None})
+            not_installed.append(record)
+            continue
+        matches = _skill_folder_hashes(pathlib.Path(str(item["absolute_path"]))) == (
+            entry.get("files") or {}
+        )
+        installed_record = {
+            **base,
+            "installed": True,
+            "skill_id": entry.get("skill_id"),
+            "installed_revision": entry.get("version"),
+            "installed_version_id": entry.get("version_id"),
+            "matches_repo_source": matches,
+        }
+        if matches:
+            record = {**installed_record, "install_state": "installed_from_repo"}
+            installed_matching.append(record)
+        else:
+            record = {**installed_record, "install_state": "installed_different_source"}
+            installed_different.append(record)
+        repo_skills.append(record)
+    other_installed: list[dict[str, Any]] = []
+    for slug, entry in sorted(installed.items()):
+        if slug in repo_slugs:
+            continue
+        other_installed.append(
+            {
+                "slug": slug,
+                "name": entry.get("name") or slug,
+                "skill_id": entry.get("skill_id"),
+                "installed_revision": entry.get("version"),
+                "installed_version_id": entry.get("version_id"),
+                "description": entry.get("description") or "",
+            }
+        )
+    payload = {
+        "ok": True,
+        "status": "ok",
+        "name": SLUG,
+        "workspace": str(workspace_path) if workspace_path else None,
+        "lock_file": str(lock_path),
+        "repo_skills": repo_skills,
+        "recommended_install_order": [str(item["slug"]) for item in catalog],
+        "not_installed": not_installed,
+        "not_installed_slugs": [str(item["slug"]) for item in not_installed],
+        "installed_matching": installed_matching,
+        "installed_matching_slugs": [str(item["slug"]) for item in installed_matching],
+        "installed_different": installed_different,
+        "installed_different_slugs": [str(item["slug"]) for item in installed_different],
+        "other_installed": other_installed,
+        "other_installed_slugs": [str(item["slug"]) for item in other_installed],
+        "summary": (
+            f"{len(repo_skills)} repo skill(s): {len(not_installed)} not installed, "
+            f"{len(installed_matching)} installed from this repo, "
+            f"{len(installed_different)} installed from a different source"
+        ),
+        "next": "use OpenBot local skill tools for install or refresh; never copy files",
+    }
+    return payload, console.EXIT_OK
+
+
+def _availability_lines(payload: dict[str, Any]) -> list[str]:
+    lines = [
+        f"workspace: {payload.get('workspace') or '-'}",
+        f"skills-lock: {payload.get('lock_file') or '-'}",
+        f"repo skills (recommended install order): {', '.join(payload.get('recommended_install_order') or []) or '-'}",
+    ]
+    def section(title: str, key: str) -> None:
+        items = list(payload.get(key) or [])
+        if not items:
+            lines.append(f"{title}: none")
+            return
+        lines.append(f"{title}:")
+        for item in items:
+            version = f" (repo v{item.get('version')})" if item.get("version") else ""
+            extra = ""
+            if item.get("installed_revision") is not None:
+                extra = f" [installed revision {item['installed_revision']}]"
+            summary = item.get("summary") or item.get("description") or ""
+            lines.append(f"  - {item.get('slug')}{version}{extra}: {summary}")
+    section("not installed", "not_installed")
+    section("installed from this repo checkout", "installed_matching")
+    section("installed from a different source (refresh to pick up this repo version)", "installed_different")
+    section("other installed skills outside this repo", "other_installed")
+    lines.append(str(payload.get("summary") or ""))
+    lines.append(f"next: {payload.get('next')}")
+    return lines
+
+
 def cmd_catalog(args: Any) -> int:
     catalog = build_catalog(REPO_ROOT)
     payload = {
@@ -837,6 +1073,22 @@ def cmd_catalog(args: Any) -> int:
     }
     console.emit(args.json, payload, "\n".join(_catalog_lines(catalog)))
     return console.EXIT_OK
+
+
+def cmd_availability(args: Any) -> int:
+    payload, code = _availability_payload(
+        workspace=getattr(args, "workspace", None),
+        lock_file=getattr(args, "lock", None),
+    )
+    if payload.get("ok"):
+        console.emit(args.json, payload, "\n".join(_availability_lines(payload)))
+    else:
+        line = f"ASK: {payload['ask']}" if payload.get("ask") else f"error: {payload.get('error')}"
+        if args.json:
+            console.print_json(payload)
+        else:
+            print(line)
+    return code
 
 
 def cmd_install_guide(args: Any) -> int:
@@ -1177,6 +1429,15 @@ def build_parser() -> console.Parser:
     child = sub.add_parser("catalog", help=COMMANDS["catalog"])
     child.add_argument("--json", action="store_true")
     child.set_defaults(func=cmd_catalog)
+
+    child = sub.add_parser("availability", help=COMMANDS["availability"])
+    child.add_argument(
+        "--workspace",
+        help="agent workspace holding .openbot/skills-lock.json",
+    )
+    child.add_argument("--lock", help="explicit path to skills-lock.json")
+    child.add_argument("--json", action="store_true")
+    child.set_defaults(func=cmd_availability)
 
     child = sub.add_parser("install-guide", help=COMMANDS["install-guide"])
     child.add_argument("slug", nargs="?", help="skill slug to install through OpenBot local skill tools")

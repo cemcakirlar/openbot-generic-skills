@@ -33,6 +33,7 @@ Run every command from the repository root with `python3 bootstrap.py <command>`
 | `gate [--force] [--status] [--shared-root PATH]` | decision | Deterministic routine gate. Last line is JSON `{"wakeAgent": true|false, "reason": "..."}`. Wakes on missing or stale setup, changed repo files or `--force`; `--status` does not write state. |
 | `doctor [--shared-root PATH] [--json]` | query | Read-only genericness and portability gate. Flags concrete repository URLs/remotes, personal emails, absolute host paths, OS-only shell snippets, secrets, private addresses, OpenBot identifiers and leaked host config values; placeholders and example.test domains pass. Exit 0 clean, 1 findings or broken fixtures. |
 | `catalog [--json]` | query | List skills in this repo with functions and recommended install order. |
+| `availability [--workspace PATH] [--lock PATH] [--json]` | query | Compare the repo catalog with this workspace's `.openbot/skills-lock.json`: report `not_installed`, `installed_different`, `installed_matching` and `other_installed`. Exit 0 listed, 2 workspace or lock needed, 1 invalid lock. |
 | `install-guide [SLUG] [--json]` | query | Print the exact OpenBot local skill tool steps and workspace-relative `sourcePath` for installing a skill. Never copies files. |
 | `refresh-guide [SLUG] [--json]` | query | Print the pull, bootstrap and OpenBot local skill tool steps to refresh an installed skill from this repo. Never copies files. |
 | `verify [--shared-root PATH] [--json]` | query | Re-read the shared install and repo setup. Exit 0 verified, 3 mismatch. |
@@ -53,6 +54,20 @@ prints the status report including `repo url` and `repo path`. Relay that report
 to the owner and stop. Do not install any skill until the owner names one and
 asks for it. Use `--repo-url` or `--repo-path` with `setup` to override the
 detected values; the repository source contains no owner-specific addresses.
+
+## Catalog and install-state questions
+
+- `yeni ne skill var`, `hangi skilller var`: run `python3 bootstrap.py catalog --json` and list only the repository catalog in recommended install order.
+- `kurulu olmayan ne skill var`, `hangi skilller kurulu değil`: run `python3 bootstrap.py availability --json`; report `not_installed_slugs` and separately `installed_different_slugs` (installed from an older or different source). If it asks for a workspace, pass `--workspace <workspace path>`. Do not guess from `openbot.list_local_skills`; never install without the owner asking.
+
+## Hindsight skills
+
+Three focused Hindsight skills share `lib/openbot_skillkit/integrations/hindsight.py`:
+`hindsight-memory` (agent behavior; bank from workspace `AGENTS.md`),
+`hindsight-setup` (operator onboarding; probes and asks for a reachable base URL
+instead of assuming Docker) and `hindsight-value-check` (read-only memory quality,
+cost and stale-fact audit). Each skill's `SKILL.md` covers its setup, commands
+and failure paths.
 
 ## Checking repository genericness
 
