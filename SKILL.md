@@ -12,10 +12,13 @@ recommended install order. The repository never installs, copies or publishes
 any skill by itself.
 
 Keep this checkout at `developer/openbot-generic-skills` inside your own agent
-workspace. On a fresh server, from the workspace root:
+workspace. Use the repository URL the owner gave you or the `repo_url` in the
+host config at
+`<Shared>/openbot-config/skills/openbot-generic-skills/config.json`. On a
+fresh server, from the workspace root:
 
 ```bash
-git clone https://github.com/cemcakirlar/openbot-generic-skills developer/openbot-generic-skills
+git clone <repo-url> developer/openbot-generic-skills
 ```
 
 Run every command from the repository root with `python3 bootstrap.py <command>`
@@ -25,7 +28,7 @@ Run every command from the repository root with `python3 bootstrap.py <command>`
 | Command | Type | What it does |
 | --- | --- | --- |
 | `describe` | query | Print the repository skill signature, commands, catalog, install guidance and skillkit source as JSON. |
-| `setup [--shared-root PATH] [--json]` | action | Install or update only the shared library, write this repo skill's config and manifest, and print the readiness report. Exit 0 ready, 2 shared folder or answer needed, 1 error. |
+| `setup [--shared-root PATH] [--repo-url URL] [--repo-path PATH] [--json]` | action | Install or update only the shared library, write this repo skill's host config and manifest (recording `repo_url` and `repo_path` when detected or passed), and print the readiness report. Exit 0 ready, 2 shared folder or answer needed, 1 error. |
 | `status [--shared-root PATH] [--json]` | query | Read-only check of the shared install, repo setup state and skill catalog. Exit 0 ready, 2 setup or update needed, 1 invalid install. |
 | `gate [--force] [--status] [--shared-root PATH]` | decision | Deterministic routine gate. Last line is JSON `{"wakeAgent": true|false, "reason": "..."}`. Wakes on missing or stale setup, changed repo files or `--force`; `--status` does not write state. |
 | `catalog [--json]` | query | List skills in this repo with functions and recommended install order. |
@@ -42,8 +45,13 @@ needed, 3 verification mismatch.
 
 Run `python3 bootstrap.py`. It installs or updates the host-wide library at
 `<Shared>/openbot-skillkit/lib/openbot_skillkit/` with `install.json` hashes,
-then prints the status report. Relay that report to the owner and stop. Do not
-install any skill until the owner names one and asks for it.
+detects `repo_url` from `git remote get-url origin` and `repo_path` from the
+workspace-relative checkout, saves missing values in the host config at
+`<Shared>/openbot-config/skills/openbot-generic-skills/config.json`, then
+prints the status report including `repo url` and `repo path`. Relay that report
+to the owner and stop. Do not install any skill until the owner names one and
+asks for it. Use `--repo-url` or `--repo-path` with `setup` to override the
+detected values; the repository source contains no owner-specific addresses.
 
 ## Installing a skill through OpenBot
 
@@ -76,8 +84,10 @@ waiting for the full command list:
 
 1. In the checkout at `developer/openbot-generic-skills` inside your own
    workspace, run `git status --short` and then `git pull --ff-only` when clean.
-   If the checkout is missing, clone the repo there first; if it has local
-   changes or cannot fast-forward, stop and report rather than discarding work.
+   If the checkout is missing, clone it there from the `repo_url` in the host
+   config or the URL the owner gave you, then run `python3 bootstrap.py` so the
+   host config is written. If it has local changes or cannot fast-forward, stop
+   and report rather than discarding work.
 2. Run `python3 bootstrap.py` from the repository root to update the shared
    library and repo state.
 3. Run `python3 bootstrap.py refresh-guide <slug> --json`, then follow it with

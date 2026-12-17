@@ -16,6 +16,7 @@ machine-readable payload and an ``ASK:`` hint with the install command.
 from __future__ import annotations
 
 import importlib
+import json
 import os
 import sys
 from pathlib import Path
@@ -118,12 +119,49 @@ def _quote(value: str) -> str:
     return f'"{value}"' if any(ch.isspace() for ch in value) else value
 
 
-REPO_URL = "https://github.com/cemcakirlar/openbot-generic-skills"
+GENERIC_SKILLS_SLUG = "openbot-generic-skills"
+GENERIC_REPO_PATH = "developer/openbot-generic-skills"
+
+
+def _host_repo_config(shared_candidates: Sequence[Path]) -> tuple[str | None, str | None]:
+    """Read repo_url and repo_path from the host config without importing the package."""
+    for shared in shared_candidates:
+        config_path = shared / "openbot-config" / "skills" / GENERIC_SKILLS_SLUG / "config.json"
+        try:
+            data = json.loads(config_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        raw_url = data.get("repo_url")
+        raw_path = data.get("repo_path")
+        repo_url = raw_url.strip() if isinstance(raw_url, str) and raw_url.strip() else None
+        repo_path = raw_path.strip() if isinstance(raw_path, str) and raw_path.strip() else None
+        if repo_url or repo_path:
+            return repo_url, repo_path
+    return None, None
 
 
 def _install_command(shared_hint: str | None) -> str:
     target = _quote(shared_hint) if shared_hint else "<Shared path>"
     return f"python3 bootstrap.py --shared-root {target}"
+
+
+def _missing_clone_option(
+    install_cmd: str, repo_url: str | None, repo_path: str | None
+) -> str:
+    path = repo_path or GENERIC_REPO_PATH
+    if repo_url:
+        return (
+            f"if the repository folder is missing, run: git clone {repo_url} {path}; "
+            f"then inside it run: {install_cmd}"
+        )
+    return (
+        "if the repository folder is missing, clone the openbot-generic-skills "
+        f"repository into {path} from its remote URL (set repo_url in the host "
+        "config with: python3 bootstrap.py setup --repo-url <url>); then inside it run: "
+        + install_cmd
+    )
 
 
 def _recovery_options(
@@ -132,9 +170,10 @@ def _recovery_options(
     *,
     required_api: int = 1,
     override_path: str | None = None,
+    repo_config: tuple[str | None, str | None] = (None, None),
 ) -> list[str]:
     install_cmd = _install_command(shared_hint)
-    clone_cmd = f"git clone {REPO_URL}"
+    missing_clone = _missing_clone_option(install_cmd, repo_config[0], repo_config[1])
     options: list[str] = []
     if kind == "override":
         options.append(
@@ -145,31 +184,23 @@ def _recovery_options(
             "after fixing the override, reinstall the host library from a clone of the repo: "
             + install_cmd
         )
-        options.append(
-            f"if the repository folder is missing, run: {clone_cmd}; then inside it run: {install_cmd}"
-        )
+        options.append(missing_clone)
     elif kind == "missing":
         options.append(f"from an existing clone of openbot-generic-skills run: {install_cmd}")
-        options.append(
-            f"if the repository folder is missing, run: {clone_cmd}; then inside it run: {install_cmd}"
-        )
+        options.append(missing_clone)
         options.append(f"or set OPENBOT_SKILLKIT_PATH to a directory containing {PACKAGE}/")
     elif kind == "unusable":
         options.append(
             f"repair the shared library from an existing clone of openbot-generic-skills: {install_cmd}"
         )
-        options.append(
-            f"if the repository folder is missing, run: {clone_cmd}; then inside it run: {install_cmd}"
-        )
+        options.append(missing_clone)
         options.append(f"or set OPENBOT_SKILLKIT_PATH to a working copy of {PACKAGE}/")
     elif kind == "incompatible":
         options.append(
             f"update the shared library to API {required_api} from an existing clone of openbot-generic-skills: "
             + install_cmd
         )
-        options.append(
-            f"if the repository folder is missing, run: {clone_cmd}; then inside it run: {install_cmd}"
-        )
+        options.append(missing_clone)
         options.append(
             f"or set OPENBOT_SKILLKIT_PATH to a copy of {PACKAGE}/ with SKILLKIT_API {required_api}"
         )
@@ -203,6 +234,7 @@ def load_skillkit(
     home_path = Path(home) if home is not None else Path.home()
     shared_candidates = _shared_candidates(script, args, env, home_path)
     shared_hint = str(shared_candidates[0]) if shared_candidates else None
+    repo_config = _host_repo_config(shared_candidates)
 
     checked: list[str] = []
     override = env.get("OPENBOT_SKILLKIT_PATH")
@@ -214,7 +246,10 @@ def load_skillkit(
             selected = (override_path, "override")
         else:
             options = _recovery_options(
-                "override", shared_hint, override_path=str(override_path)
+                "override",
+                shared_hint,
+                override_path=str(override_path),
+                repo_config=repo_config,
             )
             ask = _ask(
                 f"OPENBOT_SKILLKIT_PATH does not contain {PACKAGE}: {override_path}",
@@ -246,7 +281,7 @@ def load_skillkit(
                     break
 
     if selected is None:
-        options = _recovery_options("missing", shared_hint)
+        options = _recovery_options("missing", shared_hint, repo_config=repo_config)
         ask = _ask(f"shared {PACKAGE} is not installed", options)
         raise SkillkitUnavailable(
             {
@@ -268,7 +303,7 @@ def load_skillkit(
     try:
         package = importlib.import_module(PACKAGE)
     except Exception as exc:  # broken or half-copied package
-        options = _recovery_options("unusable", shared_hint)
+        options = _recovery_options("unusable", shared_hint, repo_config=repo_config)
         ask = _ask(
             f"{PACKAGE} at {lib_text} could not be imported ({exc})",
             options,
@@ -291,7 +326,10 @@ def load_skillkit(
     found_api = getattr(package, "SKILLKIT_API", None)
     if isinstance(found_api, bool) or found_api != required_api:
         options = _recovery_options(
-            "incompatible", shared_hint, required_api=required_api
+            "incompatible",
+            shared_hint,
+            required_api=required_api,
+            repo_config=repo_config,
         )
         ask = _ask(
             f"{PACKAGE} API {found_api!r} at {lib_text} does not match required API {required_api}",

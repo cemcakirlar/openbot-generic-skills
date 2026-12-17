@@ -12,11 +12,13 @@ repository-level workflow.
 
 Clone or keep this repository at `developer/openbot-generic-skills` inside
 your **own** agent workspace, never in another agent's workspace and never in
-`.agents/skills/` or `.claude/skills/`. On a fresh server, from your workspace
-root run:
+`.agents/skills/` or `.claude/skills/`. Use the repository URL the owner gave
+you, or the `repo_url` already recorded in the host config at
+`<Shared>/openbot-config/skills/openbot-generic-skills/config.json`. On a
+fresh server, from your workspace root run:
 
 ```bash
-git clone https://github.com/cemcakirlar/openbot-generic-skills developer/openbot-generic-skills
+git clone <repo-url> developer/openbot-generic-skills
 ```
 
 ## After clone or pull
@@ -29,12 +31,22 @@ python3 bootstrap.py
 
 - On a standard OpenBot host the script finds the host `Shared` folder itself.
   If it asks, pass `--shared-root <Shared path>`, for example
-  `python3 bootstrap.py --shared-root /data/OpenBot/Shared`.
+  `python3 bootstrap.py --shared-root /path/to/OpenBot/Shared`.
 - `setup` is the default command. It installs or updates only
   `<Shared>/openbot-skillkit/lib/openbot_skillkit/`, writes
   `<Shared>/openbot-skillkit/install.json` with file hashes, and records this
   repo skill's own config and manifest under
   `<Shared>/openbot-config/skills/openbot-generic-skills/`.
+- The repo skill's host config at
+  `<Shared>/openbot-config/skills/openbot-generic-skills/config.json` holds
+  host-specific repository details instead of this repo hardcoding any
+  address: `repo_url` and `repo_path`. On first setup the missing values are
+  detected from `git remote get-url origin` and the workspace-relative
+  checkout path; existing values are kept. Pass `--repo-url <url>` or
+  `--repo-path <path>` to `setup` to set them explicitly, for example when the
+  checkout has no origin remote. The status report prints `repo url` and
+  `repo path`, and agents read this host config when they need the repository
+  location.
 - It is idempotent: an unchanged library reports `up to date` and is left
   untouched. Run it again after every pull that changes
   `lib/openbot_skillkit/`.
@@ -104,8 +116,10 @@ refresh that skill from this repository checkout yourself. After the owner
 pulls changes into this repo, the same flow republishes them to the agent.
 
 1. Open the checkout at `developer/openbot-generic-skills` inside your own
-   workspace. If it is missing, clone it there from
-   `https://github.com/cemcakirlar/openbot-generic-skills`.
+   workspace. If it is missing, clone it there from the `repo_url` in the host
+   config or the repository URL the owner gave you. `refresh-guide` prints the
+   configured path and URL, and suggests how to set `repo_url` with
+   `python3 bootstrap.py setup --repo-url <url>` when it is missing.
 2. Run `git status --short`. If the checkout is clean, run
    `git pull --ff-only`. If there are local changes or the pull cannot
    fast-forward, stop and report what blocks it; never discard uncommitted work

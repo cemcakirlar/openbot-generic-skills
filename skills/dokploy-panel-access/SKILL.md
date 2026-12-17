@@ -38,8 +38,11 @@ or otherwise asks for the latest version of this skill, refresh it from the
 command details:
 
 1. Locate the checkout at `developer/openbot-generic-skills` (workspace-relative).
-   If it is missing, clone `https://github.com/cemcakirlar/openbot-generic-skills`
-   there first.
+   If it is missing, clone it there from the `repo_url` in the host config at
+   `<Shared>/openbot-config/skills/openbot-generic-skills/config.json`, or from
+   the repository URL the owner gave you. `refresh-guide` prints the configured
+   URL and path, or the `python3 bootstrap.py setup --repo-url <url>` command to
+   set it when missing.
 2. Run `git status --short`; when the checkout is clean run `git pull --ff-only`.
    If there are local changes or the pull cannot fast-forward, stop and report
    what blocks it; never discard uncommitted work or reset the checkout.

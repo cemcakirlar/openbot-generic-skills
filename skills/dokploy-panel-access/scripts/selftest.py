@@ -606,6 +606,18 @@ class SkillSelftest(unittest.TestCase):
         skill_parent.mkdir(parents=True)
         shared = host_root / "Shared"
         shared.mkdir(parents=True)
+        config_dir = shared / "openbot-config" / "skills" / "openbot-generic-skills"
+        config_dir.mkdir(parents=True)
+        (config_dir / "config.json").write_text(
+            json.dumps(
+                {
+                    "repo_url": "https://git.example.test/team/openbot-generic-skills.git",
+                    "repo_path": "developer/openbot-generic-skills",
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
         copy = skill_parent / "dokploy-panel-access"
         shutil.copytree(
             SKILL_DIR,
@@ -647,7 +659,11 @@ class SkillSelftest(unittest.TestCase):
         self.assertGreaterEqual(len(options), 3)
         self.assertTrue(any("bootstrap.py --shared-root" in item for item in options))
         self.assertTrue(
-            any("git clone https://github.com/cemcakirlar/openbot-generic-skills" in item for item in options)
+            any(
+                "git clone https://git.example.test/team/openbot-generic-skills.git developer/openbot-generic-skills"
+                in item
+                for item in options
+            )
         )
         if expect_override:
             self.assertTrue(any("OPENBOT_SKILLKIT_PATH" in item for item in options))
@@ -662,7 +678,10 @@ class SkillSelftest(unittest.TestCase):
         self.assertIn("ASK:", proc.stdout)
         self.assertIn("bootstrap.py --shared-root", proc.stdout)
         self.assertIn(str(shared.resolve()), proc.stdout)
-        self.assertIn("git clone https://github.com/cemcakirlar/openbot-generic-skills", proc.stdout)
+        self.assertIn(
+            "git clone https://git.example.test/team/openbot-generic-skills.git developer/openbot-generic-skills",
+            proc.stdout,
+        )
         self.assertIn("no automatic repair was attempted", proc.stdout)
         self.assertIn("[1]", proc.stdout)
         self.assertIn("[2]", proc.stdout)
@@ -677,6 +696,17 @@ class SkillSelftest(unittest.TestCase):
         self.assertTrue(data["searched"])
         self._assert_recovery_options(data)
         self.assertTrue(any("OPENBOT_SKILLKIT_PATH" in item for item in data["recovery"]["options"]))
+
+    def test_installed_copy_without_repo_config_uses_generic_clone_hint(self) -> None:
+        _host_root, shared, copy = self._installed_copy("NoConfigHost", with_shared=False)
+        config_file = shared / "openbot-config" / "skills" / "openbot-generic-skills" / "config.json"
+        config_file.unlink()
+        proc = self._run_external_skill(copy, "status", "--json")
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        data = self._json(proc)
+        options = data["recovery"]["options"]
+        self.assertTrue(any("set repo_url in the host config" in item for item in options))
+        self.assertFalse(any("https://" in item or "http://" in item for item in options))
 
     def test_installed_copy_deleted_host_lib_offers_options_without_repair(self) -> None:
         _host_root, shared, copy = self._installed_copy("DeletedLibHost", with_shared=True)

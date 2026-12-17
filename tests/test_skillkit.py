@@ -1065,6 +1065,10 @@ class InstallTests(unittest.TestCase):
         manifest_file = self.shared / "openbot-config" / "skills" / "openbot-generic-skills" / "manifest.json"
         self.assertTrue(config_file.is_file())
         self.assertTrue(manifest_file.is_file())
+        config_data = json.loads(config_file.read_text(encoding="utf-8"))
+        self.assertEqual(config_data["repo_path"], "developer/openbot-generic-skills")
+        self.assertEqual(payload["repo_config"]["repo_path"], "developer/openbot-generic-skills")
+        self.assertEqual(payload["repo_config"].get("repo_url"), config_data.get("repo_url"))
         self.assertEqual(
             sorted(path.name for path in (self.shared / "openbot-config" / "skills").iterdir()),
             ["openbot-generic-skills"],
@@ -1109,6 +1113,7 @@ class InstallTests(unittest.TestCase):
             },
         )
         self.assertEqual(described["recommended_install_order"], ["dokploy-panel-access"])
+        self.assertEqual(described["config_keys"], ["repo_url", "repo_path"])
         self.assertEqual(described["install_guidance"]["method"], "openbot-local-skill-tools")
         self.assertEqual(described["skillkit"]["source"], "repo")
         self.assertEqual(described["skillkit"]["api"], 1)
@@ -1143,13 +1148,50 @@ class InstallTests(unittest.TestCase):
         self.assertIn("skill install method: OpenBot local skill tools only", proc.stdout)
         self.assertIn("install-guide dokploy-panel-access", proc.stdout)
         self.assertIn("refresh-guide dokploy-panel-access", proc.stdout)
+        self.assertIn("repo url:", proc.stdout)
+        self.assertIn("repo path: developer/openbot-generic-skills", proc.stdout)
         self.assertIn("never copy", proc.stdout)
 
         proc = run("install-guide", "missing-skill", "--json")
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertEqual(json.loads(proc.stdout)["status"], "error")
 
-        proc = run("refresh-guide", "dokploy-panel-access", "--json")
+        fake_repo_url = "https://git.example.test/team/openbot-generic-skills.git"
+        proc = run(
+            "setup",
+            "--shared-root",
+            shared,
+            "--repo-url",
+            fake_repo_url,
+            "--repo-path",
+            "developer/openbot-generic-skills",
+            "--json",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        setup_payload = json.loads(proc.stdout)
+        self.assertEqual(setup_payload["repo_config"]["repo_url"], fake_repo_url)
+        self.assertEqual(setup_payload["repo_config"]["repo_path"], "developer/openbot-generic-skills")
+        saved = json.loads(config_file.read_text(encoding="utf-8"))
+        self.assertEqual(saved["repo_url"], fake_repo_url)
+        self.assertEqual(saved["repo_path"], "developer/openbot-generic-skills")
+
+        proc = run(
+            "setup",
+            "--shared-root",
+            shared,
+            "--repo-url",
+            "https://user:secret@example.test/repo.git",
+            "--json",
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        invalid = json.loads(proc.stdout)
+        self.assertEqual(invalid["status"], "invalid_value")
+        self.assertIn("credentials", invalid["error"])
+        self.assertEqual(
+            json.loads(config_file.read_text(encoding="utf-8"))["repo_url"], fake_repo_url
+        )
+
+        proc = run("refresh-guide", "dokploy-panel-access", "--shared-root", shared, "--json")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         refresh = json.loads(proc.stdout)
         self.assertEqual(refresh["method"], "openbot-local-skill-tools")
@@ -1157,7 +1199,13 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(refresh["slug"], "dokploy-panel-access")
         self.assertEqual(refresh["skill_version"], refresh["skills"][0]["version"])
         self.assertEqual(refresh["source_path"], refresh["skills"][0]["workspace_relative_path"])
-        self.assertEqual(refresh["repo"]["url"], "https://github.com/cemcakirlar/openbot-generic-skills")
+        self.assertEqual(refresh["repo"]["url"], fake_repo_url)
+        self.assertEqual(refresh["repo"]["path"], "developer/openbot-generic-skills")
+        self.assertTrue(refresh["repo"]["configured"])
+        self.assertEqual(refresh["guidance"]["repo_url"], fake_repo_url)
+        self.assertTrue(
+            any(f"git clone {fake_repo_url} developer/openbot-generic-skills" in step for step in refresh["repo"]["steps"])
+        )
         self.assertTrue(any("git pull --ff-only" in step for step in refresh["repo"]["steps"]))
         self.assertTrue(any("python3 bootstrap.py" in step for step in refresh["repo"]["steps"]))
         self.assertTrue(any("openbot.list_local_skills" in step for step in refresh["skills"][0]["steps"]))
@@ -1170,13 +1218,14 @@ class InstallTests(unittest.TestCase):
         self.assertTrue(any(".agents/skills" in item for item in refresh["never"]))
         self.assertIn("never copy", refresh["next"])
 
-        proc = run("refresh-guide", "dokploy-panel-access")
+        proc = run("refresh-guide", "dokploy-panel-access", "--shared-root", shared)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn(fake_repo_url, proc.stdout)
         self.assertIn("git pull --ff-only", proc.stdout)
         self.assertIn("openbot.revise_skill", proc.stdout)
         self.assertIn("never copy", proc.stdout)
 
-        proc = run("refresh-guide", "missing-skill", "--json")
+        proc = run("refresh-guide", "missing-skill", "--shared-root", shared, "--json")
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertEqual(json.loads(proc.stdout)["status"], "error")
 
@@ -1277,7 +1326,11 @@ class InstallTests(unittest.TestCase):
         self.assertGreaterEqual(len(options), 3)
         self.assertTrue(any("git checkout -- lib" in item for item in options))
         self.assertTrue(
-            any("git clone https://github.com/cemcakirlar/openbot-generic-skills" in item for item in options)
+            any(
+                "clone the repository again" in item
+                and "developer/openbot-generic-skills" in item
+                for item in options
+            )
         )
         self.assertTrue(any("bootstrap.py --shared-root" in item for item in options))
         self.assertIn("no automatic repair was attempted", payload["ask"])
@@ -1286,7 +1339,7 @@ class InstallTests(unittest.TestCase):
         proc = run()
         self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
         self.assertIn("ASK:", proc.stdout)
-        self.assertIn("git clone https://github.com/cemcakirlar/openbot-generic-skills", proc.stdout)
+        self.assertIn("clone the repository again", proc.stdout)
         self.assertIn("no automatic repair was attempted", proc.stdout)
 
         package_dir = mini / "lib" / "openbot_skillkit"

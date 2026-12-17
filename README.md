@@ -59,11 +59,30 @@ query/action distinction stays in function names: `load`/`save`,
 ## Checkout location and installing skills
 
 Keep this repository at `developer/openbot-generic-skills` inside the agent's
-own workspace. On a fresh server, from the workspace root:
+own workspace. Use the repository URL the owner gave you or the `repo_url`
+stored in the host config. On a fresh server, from the workspace root:
 
 ```bash
-git clone https://github.com/cemcakirlar/openbot-generic-skills developer/openbot-generic-skills
+git clone <repo-url> developer/openbot-generic-skills
 ```
+
+Host-specific repository details live in the host config at
+`<Shared>/openbot-config/skills/openbot-generic-skills/config.json`:
+
+```json
+{
+  "repo_url": "<repository URL>",
+  "repo_path": "developer/openbot-generic-skills"
+}
+```
+
+On first `python3 bootstrap.py` (`setup`), missing values are detected from
+`git remote get-url origin` and the workspace-relative checkout path, saved
+there, and printed in the status report as `repo url` and `repo path`.
+Existing values stay in place; pass `python3 bootstrap.py setup --repo-url
+<url> --repo-path <path>` to set them explicitly. `refresh-guide` and installed
+skills read this host config, so no owner-specific repository address lives in
+repository files.
 
 Only folders under `skills/<slug>/` are installable skills; the root
 `SKILL.md` documents the repository entry point. Never copy, rsync, move or
@@ -86,10 +105,13 @@ example `dokploy skill son sürümü al`, pull the checkout
 (`git pull --ff-only` when clean), run `python3 bootstrap.py`, then run
 `python3 bootstrap.py refresh-guide <slug> --json` and publish the new revision
 through `openbot.read_local_skill` and `openbot.revise_skill` with the same
-workspace-relative `sourcePath`. `revise_skill` installs for the current agent
-only; use `openbot.install_local_skill` with `agentId`, `skillId` and the new
-`revision` when another agent is also named. Never discard local changes or
-copy files into `.agents/skills` or `.claude/skills`.
+workspace-relative `sourcePath`. `refresh-guide` reads `repo_url` and
+`repo_path` from the host config; if the checkout is missing and `repo_url` is
+not configured, set it with `python3 bootstrap.py setup --repo-url <url>`.
+`revise_skill` installs for the current agent only; use
+`openbot.install_local_skill` with `agentId`, `skillId` and the new `revision`
+when another agent is also named. Never discard local changes or copy files
+into `.agents/skills` or `.claude/skills`.
 
 ## Repository entry point
 
@@ -101,6 +123,7 @@ its own managed state lives at
 ```bash
 python3 bootstrap.py                 # default: setup, install/update library and report
 python3 bootstrap.py --shared-root /path/to/Shared
+python3 bootstrap.py setup --repo-url <url> --repo-path developer/openbot-generic-skills
 python3 bootstrap.py status --json   # readiness, setup state and catalog
 python3 bootstrap.py catalog --json  # skills, functions and install order
 python3 bootstrap.py install-guide dokploy-panel-access --json

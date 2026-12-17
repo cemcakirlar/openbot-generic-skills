@@ -26,13 +26,14 @@ import os
 import pathlib
 import subprocess
 import sys
+import urllib.parse
 from typing import Any, Sequence
 
 HERE = pathlib.Path(__file__).resolve()
 REPO_ROOT = HERE.parent
 LIB_DIR = REPO_ROOT / "lib"
 SKILLS_DIR = REPO_ROOT / "skills"
-REPO_URL = "https://github.com/cemcakirlar/openbot-generic-skills"
+REPO_WORKSPACE_PATH = "developer/openbot-generic-skills"
 if str(LIB_DIR) not in sys.path:
     sys.path.insert(0, str(LIB_DIR))
 
@@ -40,7 +41,8 @@ if str(LIB_DIR) not in sys.path:
 def _repo_lib_fail(status: str, problem: str) -> None:
     options = [
         "restore this checkout with: git checkout -- lib (or git pull)",
-        f"or clone the repository again: git clone {REPO_URL} <folder>",
+        "or clone the repository again from its remote URL into "
+        f"{REPO_WORKSPACE_PATH}",
         "then from the repository root run: python3 bootstrap.py --shared-root <Shared path>",
     ]
     ask = (
@@ -87,7 +89,6 @@ except Exception as exc:  # broken or incomplete checkout lib/
 
 SLUG = "openbot-generic-skills"
 VERSION = "1.0.0"
-REPO_WORKSPACE_PATH = "developer/openbot-generic-skills"
 SUMMARY = (
     "Set up the shared openbot_skillkit on this host, report repository readiness "
     "with the skill catalog and recommended install order, and wait for the owner "
@@ -275,15 +276,117 @@ def _install_guidance(item: dict[str, Any] | None = None) -> dict[str, Any]:
     }
 
 
-def _repo_checkout_path() -> str:
-    return _workspace_relative_path(REPO_ROOT) or REPO_WORKSPACE_PATH
+def _repo_checkout_path(repo_root: str | os.PathLike[str] = REPO_ROOT) -> str:
+    return _workspace_relative_path(repo_root, repo_root) or REPO_WORKSPACE_PATH
 
 
-def _repo_refresh_steps() -> list[str]:
-    repo_path = _repo_checkout_path()
+def _git_remote_url(repo_root: str | os.PathLike[str] = REPO_ROOT) -> str | None:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo_root), "remote", "get-url", "origin"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    value = proc.stdout.strip()
+    if not value:
+        return None
+    try:
+        parts = urllib.parse.urlsplit(value)
+    except ValueError:
+        return value
+    if parts.scheme in ("http", "https") and parts.username is not None:
+        netloc = parts.hostname or ""
+        if parts.port is not None:
+            netloc += f":{parts.port}"
+        value = urllib.parse.urlunsplit(
+            (parts.scheme, netloc, parts.path, parts.query, parts.fragment)
+        )
+    return value or None
+
+
+def _detected_repo_config(repo_root: str | os.PathLike[str] = REPO_ROOT) -> dict[str, str]:
+    config: dict[str, str] = {"repo_path": _repo_checkout_path(repo_root)}
+    url = _git_remote_url(repo_root)
+    if url:
+        config["repo_url"] = url
+    return config
+
+
+def _stored_repo_config(shared_root: str | os.PathLike[str] | None = None) -> dict[str, str]:
+    try:
+        raw = skill_config.read_raw(SLUG, shared_root)
+    except (skill_config.ConfigMissing, paths.PathError, OSError):
+        return {}
+    result: dict[str, str] = {}
+    for key in ("repo_url", "repo_path"):
+        value = raw.get(key)
+        if isinstance(value, str) and value.strip():
+            result[key] = value.strip()
+    return result
+
+
+def _repo_info(
+    shared_root: str | os.PathLike[str] | None = None,
+    repo_root: str | os.PathLike[str] = REPO_ROOT,
+) -> dict[str, str]:
+    detected = _detected_repo_config(repo_root)
+    stored = _stored_repo_config(shared_root)
+    return {
+        "repo_url": stored.get("repo_url") or detected.get("repo_url") or "",
+        "repo_path": stored.get("repo_path")
+        or detected.get("repo_path")
+        or REPO_WORKSPACE_PATH,
+    }
+
+
+def _validate_repo_config(key: str, value: Any) -> str | None:
+    if key == "repo_url":
+        if not isinstance(value, str) or not value.strip() or any(
+            ch.isspace() for ch in value.strip()
+        ):
+            return "repo_url must be a single non-empty URL string"
+        try:
+            parsed = urllib.parse.urlsplit(value.strip())
+        except ValueError:
+            parsed = None
+        if parsed is not None and parsed.scheme in ("http", "https") and (
+            parsed.username is not None or parsed.password is not None
+        ):
+            return "repo_url must not contain credentials"
+    elif key == "repo_path":
+        if (
+            not isinstance(value, str)
+            or not value.strip()
+            or "\n" in value
+            or "\r" in value
+        ):
+            return "repo_path must be a single non-empty path string"
+    return None
+
+
+def _repo_refresh_steps(repo_info: dict[str, str]) -> list[str]:
+    repo_path = repo_info.get("repo_path") or REPO_WORKSPACE_PATH
+    repo_url = repo_info.get("repo_url") or ""
+    if repo_url:
+        clone_step = (
+            "From your agent workspace, if the checkout is missing run: "
+            f"git clone {repo_url} {repo_path}"
+        )
+    else:
+        clone_step = (
+            "From your agent workspace, if the checkout is missing clone the "
+            f"openbot-generic-skills repository into {repo_path} from its remote URL "
+            "(set repo_url in the host config with: "
+            "python3 bootstrap.py setup --repo-url <url>)"
+        )
     return [
-        "From your agent workspace, if the checkout is missing run: "
-        f"git clone {REPO_URL} {repo_path}",
+        clone_step,
         f"In {repo_path} run git status --short; when the checkout is clean run "
         "git pull --ff-only. If there are local changes or the pull cannot fast-forward, "
         "stop and report what blocks it without discarding local changes.",
@@ -311,7 +414,9 @@ def _skill_refresh_steps(item: dict[str, Any]) -> list[str]:
     ]
 
 
-def _refresh_guidance(item: dict[str, Any] | None = None) -> dict[str, Any]:
+def _refresh_guidance(
+    item: dict[str, Any] | None, repo_info: dict[str, str]
+) -> dict[str, Any]:
     if item is not None:
         steps = _skill_refresh_steps(item)
         source = item.get("workspace_relative_path")
@@ -335,9 +440,9 @@ def _refresh_guidance(item: dict[str, Any] | None = None) -> dict[str, Any]:
         "automatic": False,
         "tools": list(SKILL_INSTALL_TOOLS),
         "never": list(SKILL_INSTALL_NEVER),
-        "repo_path": _repo_checkout_path(),
-        "repo_url": REPO_URL,
-        "repo_steps": _repo_refresh_steps(),
+        "repo_path": repo_info.get("repo_path") or REPO_WORKSPACE_PATH,
+        "repo_url": repo_info.get("repo_url") or None,
+        "repo_steps": _repo_refresh_steps(repo_info),
         "source_path": source,
         "steps": steps,
     }
@@ -513,6 +618,11 @@ def _report_lines(payload: dict[str, Any]) -> list[str]:
     else:
         problems = "; ".join(skillkit.get("problems") or []) or str(skillkit.get("status"))
         lines.append(f"shared library: problem: {problems}")
+    repo_config = payload.get("repo_config") or {}
+    if repo_config:
+        repo_url = repo_config.get("repo_url") or "not configured; run python3 bootstrap.py setup --repo-url <url>"
+        lines.append(f"repo url: {repo_url}")
+        lines.append(f"repo path: {repo_config.get('repo_path') or REPO_WORKSPACE_PATH}")
     repo_state = payload.get("repo_state")
     if repo_state and not repo_state.get("configured") and skillkit.get("ok"):
         lines.append("repo setup: not configured; run python3 bootstrap.py")
@@ -565,6 +675,7 @@ def _report_payload(
     ready: bool,
     skillkit: dict[str, Any],
     repo_state: dict[str, Any],
+    repo_config: dict[str, str],
     skills: list[dict[str, Any]],
     next_value: str | list[str],
     problems: list[str] | None = None,
@@ -576,6 +687,7 @@ def _report_payload(
         "root": str(REPO_ROOT),
         "skillkit": skillkit,
         "repo_state": repo_state,
+        "repo_config": repo_config,
         "skills": skills,
         "recommended_install_order": [item["slug"] for item in skills],
         "skills_installed_by_bootstrap": [],
@@ -593,7 +705,7 @@ def cmd_describe(_args: Any) -> int:
         "summary": SUMMARY,
         "kind": "skill-collection",
         "requires_config": False,
-        "config_keys": [],
+        "config_keys": ["repo_url", "repo_path"],
         "automatic_skill_install": False,
         "commands": COMMANDS,
         "install_guidance": _install_guidance(),
@@ -622,14 +734,22 @@ def cmd_setup(args: Any) -> int:
         return _error(args, str(exc))
     skillkit = _skillkit_summary(install_result)
     catalog = build_catalog(REPO_ROOT)
+    detected = _detected_repo_config(REPO_ROOT)
+    provided: dict[str, Any] = {}
+    if getattr(args, "repo_url", None) is not None:
+        provided["repo_url"] = args.repo_url.strip()
+    if getattr(args, "repo_path", None) is not None:
+        provided["repo_path"] = args.repo_path.strip()
 
     def readiness(_cfg: dict[str, Any]) -> dict[str, Any]:
         repo_state = _repo_state(args.shared_root)
+        repo_config = _repo_info(args.shared_root)
         details = _report_payload(
             status="ready",
             ready=True,
             skillkit=skillkit,
             repo_state=repo_state,
+            repo_config=repo_config,
             skills=catalog,
             next_value=NEXT_REPORT,
         )
@@ -638,10 +758,12 @@ def cmd_setup(args: Any) -> int:
 
     return setup_mod.run_setup(
         SLUG,
-        defaults={},
+        defaults=detected,
+        provided=provided,
         required=(),
         shared_root=args.shared_root,
         as_json=args.json,
+        validate=_validate_repo_config,
         readiness=readiness,
     )
 
@@ -658,6 +780,7 @@ def cmd_status(args: Any) -> int:
     skillkit = _skillkit_summary(status_result)
     catalog = build_catalog(REPO_ROOT)
     repo_state = _repo_state(args.shared_root)
+    repo_config = _repo_info(args.shared_root)
     problems = list(skillkit.get("problems") or [])
 
     if not status_result.get("ok"):
@@ -688,6 +811,7 @@ def cmd_status(args: Any) -> int:
         ready=ready,
         skillkit=skillkit,
         repo_state=repo_state,
+        repo_config=repo_config,
         skills=catalog,
         next_value=next_value,
         problems=problems,
@@ -769,6 +893,7 @@ def cmd_install_guide(args: Any) -> int:
 
 def cmd_refresh_guide(args: Any) -> int:
     catalog = build_catalog(REPO_ROOT)
+    repo_info = _repo_info(getattr(args, "shared_root", None))
     requested = getattr(args, "slug", None)
     if requested:
         selected = [
@@ -790,7 +915,7 @@ def cmd_refresh_guide(args: Any) -> int:
         }
         for item in selected
     ]
-    guidance = _refresh_guidance(selected[0] if len(selected) == 1 else None)
+    guidance = _refresh_guidance(selected[0] if len(selected) == 1 else None, repo_info)
     payload: dict[str, Any] = {
         "ok": True,
         "name": SLUG,
@@ -798,10 +923,11 @@ def cmd_refresh_guide(args: Any) -> int:
         "automatic": False,
         "never": list(SKILL_INSTALL_NEVER),
         "repo": {
-            "path": _repo_checkout_path(),
+            "path": repo_info.get("repo_path") or REPO_WORKSPACE_PATH,
             "absolute_path": str(REPO_ROOT),
-            "url": REPO_URL,
-            "steps": _repo_refresh_steps(),
+            "url": repo_info.get("repo_url") or None,
+            "configured": bool(repo_info.get("repo_url")),
+            "steps": _repo_refresh_steps(repo_info),
         },
         "skills": items,
         "guidance": guidance,
@@ -812,10 +938,18 @@ def cmd_refresh_guide(args: Any) -> int:
         payload["slug"] = items[0]["slug"]
         payload["skill_version"] = items[0]["version"]
         payload["source_path"] = items[0]["workspace_relative_path"]
+    repo_label = payload["repo"]["path"]
+    if payload["repo"]["url"]:
+        repo_label += f" ({payload['repo']['url']})"
+    else:
+        repo_label += (
+            " (repo_url not configured; run python3 bootstrap.py "
+            "setup --repo-url <url>)"
+        )
     lines = [
         "refresh with OpenBot local skill tools only; never copy files into "
         ".agents/skills or .claude/skills",
-        f"repo: {payload['repo']['path']} ({REPO_URL})",
+        f"repo: {repo_label}",
     ]
     for index, step in enumerate(payload["repo"]["steps"], 1):
         lines.append(f"  {index}. {step}")
@@ -934,6 +1068,7 @@ def cmd_verify(args: Any) -> int:
         "root": str(REPO_ROOT),
         "skillkit": _skillkit_summary(status_result),
         "repo_state": repo_state,
+        "repo_config": _repo_info(args.shared_root),
         "problems": problems,
         "next": [] if verified else ["run: python3 bootstrap.py"],
     }
@@ -997,6 +1132,14 @@ def build_parser() -> console.Parser:
 
     child = sub.add_parser("setup", help=COMMANDS["setup"])
     _add_shared_args(child)
+    child.add_argument(
+        "--repo-url",
+        help="host config repo_url (defaults to git remote origin when detected)",
+    )
+    child.add_argument(
+        "--repo-path",
+        help="host config repo_path (defaults to the workspace-relative checkout path)",
+    )
     child.set_defaults(func=cmd_setup)
 
     child = sub.add_parser("status", help=COMMANDS["status"])
@@ -1025,6 +1168,7 @@ def build_parser() -> console.Parser:
 
     child = sub.add_parser("refresh-guide", help=COMMANDS["refresh-guide"])
     child.add_argument("slug", nargs="?", help="skill slug to refresh through OpenBot local skill tools")
+    child.add_argument("--shared-root", help="the host's Shared folder holding openbot-config")
     child.add_argument("--json", action="store_true")
     child.set_defaults(func=cmd_refresh_guide)
 
