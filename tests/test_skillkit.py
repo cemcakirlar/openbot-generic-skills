@@ -103,7 +103,7 @@ class PathsTests(unittest.TestCase):
         expected = root / "Shared" / "openbot-config"
         expected.mkdir(parents=True)
         with isolated_root(self.tmp, root / "Agents" / "agent-1"):
-            self.assertEqual(paths.config_home(), expected)
+            self.assertEqual(paths.config_home(), expected.resolve())
 
     def test_missing_root_raises_path_error(self) -> None:
         work = self.tmp / "empty-work"
