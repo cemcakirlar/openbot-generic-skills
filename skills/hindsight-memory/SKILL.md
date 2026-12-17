@@ -1,6 +1,6 @@
 ---
 name: hindsight-memory
-order: 20
+order: 30
 description: "Keep an agent's long-term memory in its assigned Hindsight bank, and a fact every host needs in the shared fleet bank: recall durable context before every reply that could depend on past work, retain lasting decisions, facts and lessons after every reply that produced one, and correct stale entries. Use when AGENTS.md assigns a Hindsight bank, when past work or a preference may change the answer, or when the owner says to remember or forget something."
 ---
 

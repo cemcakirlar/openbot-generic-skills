@@ -1,6 +1,6 @@
 ---
 name: hindsight-setup
-order: 30
+order: 20
 description: "Onboard an OpenBot host and selected agents to Hindsight: find and verify a reachable Hindsight endpoint, register the host MCP server, create each selected agent's bank, import the teammate template into new banks, install the memory skill, add the AGENTS.md bank line, and prove recall works. Use for first-time Hindsight enrollment or when an agent is missing Hindsight tools or its assigned bank."
 ---
 

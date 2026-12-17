@@ -51,12 +51,15 @@ python3 bootstrap.py
 - It is idempotent: an unchanged library reports `up to date` and is left
   untouched. Run it again after every pull that changes
   `lib/openbot_skillkit/`.
-- It then prints the status report: readiness, the skills in this repo with
-  their functions, and the recommended install order.
-- **Report that status to the owner and stop.** Do not install, copy, publish
-  or modify any skill under `.agents/skills/` or `.claude/skills/` unless the
-  owner explicitly names a skill and asks for it. `bootstrap.py` never installs
-  skills.
+- It then prints the status report: readiness, the skill catalog as a numbered
+  Markdown table in recommended install order (`#`, `Skill`, `Version`,
+  `Description`), and the next step.
+- **Report that status to the owner and stop.** Relay skill lists as the
+  Markdown table printed by `bootstrap.py`, never as a comma-separated line of
+  names; keep the recommended install order and the row numbers. Do not install,
+  copy, publish or modify any skill under `.agents/skills/` or
+  `.claude/skills/` unless the owner explicitly names a skill and asks for it.
+  `bootstrap.py` never installs skills.
 - Repository commands follow the same contract as skills: `describe`, `setup`
   (default), `status`, `gate`, `doctor`, `catalog`, `availability`,
   `install-guide`, `refresh-guide`, `verify`, `uninstall`, `selftest`. Use
@@ -81,9 +84,16 @@ python3 bootstrap.py
 
 ## Answering "what skills exist" and "what is not installed"
 
+Present every skill list to the owner as a Markdown table in recommended
+install order, never as a comma-separated line of names. Include a short
+description column with the skill's summary, keep the row numbers so the owner
+can approve an install by number (for example "install skill 1"), and relay the
+table printed by `bootstrap.py` instead of collapsing it into a sentence.
+
 When the owner asks `yeni ne skill var`, `hangi skilller var`, "what skills are
 in the repo" or similar, run `python3 bootstrap.py catalog --json` and answer
-only from that repository catalog, in recommended install order. Do not claim a
+only from that repository catalog, in recommended install order, as a Markdown
+table with columns `#`, `Skill`, `Version` and `Description`. Do not claim a
 skill is installed just because it is in the catalog.
 
 When the owner asks `kurulu olmayan ne skill var`, `hangi skilller kurulu değil`,
@@ -95,14 +105,19 @@ python3 bootstrap.py availability --json
 
 It reads this agent workspace's `.openbot/skills-lock.json` from the workspace
 that holds the checkout (pass `--workspace <workspace path>` or `--lock <path>`
-when the checkout is elsewhere). Report:
+when the checkout is elsewhere). Relay one numbered table in recommended
+install order with columns `#`, `Skill`, `Version`, `Install state` and
+`Description`, then a separate `Skill` / `Revision` / `Description` table for
+other installed skills outside this repo. Install states:
 
-- `not_installed_slugs`: repo skills that are absent from this workspace;
-- `installed_different_slugs`: repo skills that are installed but whose file
-  hashes do not match the current repo checkout (an older revision or another
-  source), so refresh them through OpenBot local skill tools only if the owner
-  wants this repo version;
-- `installed_matching_slugs`: repo skills matching this checkout;
+- `not_installed` (`not_installed_slugs`): repo skills absent from this
+  workspace;
+- `installed_from_repo` (`installed_matching_slugs`): repo skills matching this
+  checkout;
+- `installed_different_source` (`installed_different_slugs`): repo skills that
+  are installed but whose file hashes do not match the current repo checkout
+  (an older revision or another source), so refresh them through OpenBot local
+  skill tools only if the owner wants this repo version;
 - `other_installed_slugs`: installed skills that are not from this repo.
 
 If `availability` answers `workspace_needed` or `lock_missing`, ask for the
@@ -113,16 +128,22 @@ skill unless the owner asks for it.
 
 ## Hindsight skills
 
-This repo carries three separate generic skills generated around the shared
-`lib/openbot_skillkit/integrations/hindsight.py` client:
+This repo carries three separate generic skills built around the shared
+`lib/openbot_skillkit/integrations/hindsight.py` client. Their `SKILL.md`
+`order` values put them after the independent `dokploy-panel-access` (order 10)
+in dependency order:
 
-- `hindsight-memory`: agent behavior rules, bank id from workspace `AGENTS.md`;
-- `hindsight-setup`: operator-only host onboarding; asks the owner for a
-  Hindsight base URL reachable from the target host instead of assuming Docker
-  or a fixed service name, probes `/health` and banks, then guides MCP, bank
-  creation, template import, skill install and verification;
-- `hindsight-value-check`: read-only deterministic memory quality, cost and
-  stale-fact audit with golden questions.
+- `hindsight-setup` (order 20): operator-only host onboarding; asks the owner
+  for a Hindsight base URL reachable from the target host instead of assuming
+  Docker or a fixed service name, probes `/health` and banks, then guides MCP,
+  bank creation, template import, installing the memory skill and verification.
+  It must come before `hindsight-memory` because the memory skill has no bank
+  and no Hindsight tools until the agent is enrolled.
+- `hindsight-memory` (order 30): agent behavior rules, bank id from workspace
+  `AGENTS.md`;
+- `hindsight-value-check` (order 40): read-only deterministic memory quality,
+  cost and stale-fact audit with golden questions; it needs a working setup and
+  real usage data, so it stays last.
 
 Each has its own `SKILL.md`, `scripts/skill.py`, `scripts/selftest.py` and
 `scripts/skillkit_bootstrap.py`. Install or refresh them only with OpenBot local
@@ -143,8 +164,9 @@ skill..." and they are not in the shared local skill library, so other agents
 cannot install them. OpenBot must perform every skill installation.
 
 When the owner asks to install a skill (for example "install skill 1"):
-1. Map the number to the slug in recommended install order from the latest
-   report or `python3 bootstrap.py catalog --json`.
+1. Map the number to the `#` row in the latest reported table or
+   `python3 bootstrap.py catalog --json`, which follow recommended install
+   order.
 2. Run `python3 bootstrap.py install-guide <slug> --json` and follow it.
 3. Use OpenBot's local skill tools exactly:
    - `openbot.list_local_skills` to check whether the slug already exists.
@@ -250,5 +272,8 @@ python3 bootstrap.py doctor
   `scripts/skillkit_bootstrap.py` so installed copies can find the shared
   library, and set an integer `order` in `SKILL.md` frontmatter for the
   recommended install order. The repository catalog discovers them
-  automatically. Pyrefly diagnostics are disabled repository-wide by
-  `pyrefly.toml`, so no per-skill search-path entries are needed.
+  automatically. Keep the order dependency-based: `dokploy-panel-access` 10,
+  `hindsight-setup` 20, `hindsight-memory` 30, `hindsight-value-check` 40;
+  never renumber alphabetically. Pyrefly diagnostics are disabled
+  repository-wide by `pyrefly.toml`, so no per-skill search-path entries are
+  needed.

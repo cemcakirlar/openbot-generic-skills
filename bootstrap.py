@@ -92,7 +92,7 @@ import doctor as doctor_mod  # noqa: E402
 
 
 SLUG = "openbot-generic-skills"
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 SUMMARY = (
     "Set up the shared openbot_skillkit on this host, report repository readiness "
     "with the skill catalog and recommended install order, and wait for the owner "
@@ -104,8 +104,8 @@ COMMANDS = {
     "status": "read-only readiness check with library, setup state and skill catalog",
     "gate": "deterministic wake decision: missing or stale setup or changed repo state",
     "doctor": "genericness and portability gate for repository files and host config leakage",
-    "catalog": "list skills in this repo with functions and recommended install order",
-    "availability": "show repo skills and which are installed, missing or different in this workspace",
+    "catalog": "list skills in this repo in recommended install order as a described table",
+    "availability": "show repo skills as a described table with what is installed, missing or different in this workspace",
     "install-guide": "print the OpenBot local skill tool steps for a repo skill without copying files",
     "refresh-guide": "print the pull, bootstrap and OpenBot local skill tool steps to refresh an installed repo skill",
     "verify": "re-read the shared install and repo setup to confirm they are ready",
@@ -133,9 +133,11 @@ KNOWN_COMMANDS = (
     "selftest",
 )
 NEXT_REPORT = (
-    "report this status to the owner and stop; install a skill only when the owner asks, "
-    "then use OpenBot local skill tools (create_skill/revise_skill); never copy files "
-    "into .agents/skills or .claude/skills"
+    "report this status to the owner and stop; relay the skill catalog as the Markdown "
+    "table with columns #, Skill, Version and Description, never as a comma-separated "
+    "list of names, and keep the recommended install order; install a skill only when "
+    "the owner asks, then use OpenBot local skill tools (create_skill/revise_skill); "
+    "never copy files into .agents/skills or .claude/skills"
 )
 SKILL_INSTALL_METHOD = "openbot-local-skill-tools"
 SKILL_INSTALL_TOOLS = [
@@ -579,27 +581,53 @@ def _skill_functions(entry: dict[str, Any]) -> list[str]:
     return [str(name) for name in commands.keys()]
 
 
+def _table_cell(value: Any, limit: int | None = None) -> str:
+    text = " ".join(str(value if value is not None else "").split())
+    if limit and len(text) > limit:
+        cut = text[: limit - 3].rsplit(" ", 1)[0].rstrip(" ,;:")
+        text = f"{cut or text[: limit - 3]}..."
+    text = text.replace("|", "\\|")
+    return text or "-"
+
+
+def _markdown_table(
+    headers: list[str],
+    rows: list[list[Any]],
+    *,
+    limit: int | None = None,
+) -> list[str]:
+    lines = [
+        "| " + " | ".join(headers) + " |",
+        "| " + " | ".join("---" for _ in headers) + " |",
+    ]
+    for row in rows:
+        lines.append(
+            "| " + " | ".join(_table_cell(cell, limit) for cell in row) + " |"
+        )
+    return lines
+
+
 def _catalog_lines(skills: list[dict[str, Any]]) -> list[str]:
     if not skills:
         return ["skills in this repo: none"]
     lines = ["skills in this repo (recommended install order):"]
-    for index, item in enumerate(skills, 1):
-        version = f" (v{item['version']})" if item.get("version") else ""
-        lines.append(f"  {index}. {item['slug']}{version}: {item.get('summary', '')}")
-        functions = _skill_functions(item)
-        if functions:
-            lines.append("     functions: " + ", ".join(functions))
-        lines.append(f"     path: {item.get('path', '')}")
-        if item.get("workspace_relative_path"):
-            lines.append(f"     workspace path: {item['workspace_relative_path']}")
-        lines.append(
-            f"     install: OpenBot local skill tools only; run python3 bootstrap.py "
-            f"install-guide {item.get('slug', '')} (never copy into .agents/skills or .claude/skills)"
-        )
-        lines.append(
-            f"     refresh: pull this repo, run python3 bootstrap.py, then follow "
-            f"python3 bootstrap.py refresh-guide {item.get('slug', '')}"
-        )
+    rows = [
+        [
+            index,
+            item.get("slug"),
+            item.get("version") or "-",
+            item.get("summary") or item.get("description") or "-",
+        ]
+        for index, item in enumerate(skills, 1)
+    ]
+    lines.extend(
+        _markdown_table(["#", "Skill", "Version", "Description"], rows, limit=110)
+    )
+    lines.append(
+        "install/refresh: OpenBot local skill tools only; run python3 bootstrap.py "
+        "install-guide <slug> --json or python3 bootstrap.py refresh-guide <slug> --json "
+        "(never copy into .agents/skills or .claude/skills)"
+    )
     return lines
 
 
@@ -1028,34 +1056,71 @@ def _availability_payload(
             f"{len(installed_matching)} installed from this repo, "
             f"{len(installed_different)} installed from a different source"
         ),
-        "next": "use OpenBot local skill tools for install or refresh; never copy files",
+        "next": (
+            "relay the repo skills table in recommended order with descriptions, never as "
+            "a comma-separated list; use OpenBot local skill tools for install or refresh; "
+            "never copy files"
+        ),
     }
     return payload, console.EXIT_OK
+
+
+_AVAILABILITY_STATES = {
+    "not_installed": "not installed",
+    "installed_from_repo": "installed from this repo checkout",
+    "installed_different_source": (
+        "installed from a different source (refresh to pick up this repo version)"
+    ),
+}
 
 
 def _availability_lines(payload: dict[str, Any]) -> list[str]:
     lines = [
         f"workspace: {payload.get('workspace') or '-'}",
         f"skills-lock: {payload.get('lock_file') or '-'}",
-        f"repo skills (recommended install order): {', '.join(payload.get('recommended_install_order') or []) or '-'}",
     ]
-    def section(title: str, key: str) -> None:
-        items = list(payload.get(key) or [])
-        if not items:
-            lines.append(f"{title}: none")
-            return
-        lines.append(f"{title}:")
-        for item in items:
-            version = f" (repo v{item.get('version')})" if item.get("version") else ""
-            extra = ""
-            if item.get("installed_revision") is not None:
-                extra = f" [installed revision {item['installed_revision']}]"
-            summary = item.get("summary") or item.get("description") or ""
-            lines.append(f"  - {item.get('slug')}{version}{extra}: {summary}")
-    section("not installed", "not_installed")
-    section("installed from this repo checkout", "installed_matching")
-    section("installed from a different source (refresh to pick up this repo version)", "installed_different")
-    section("other installed skills outside this repo", "other_installed")
+    repo_skills = list(payload.get("repo_skills") or [])
+    if repo_skills:
+        lines.append("repo skills (recommended install order):")
+        rows = []
+        for index, item in enumerate(repo_skills, 1):
+            state = str(item.get("install_state") or "")
+            rows.append(
+                [
+                    index,
+                    item.get("slug"),
+                    item.get("version") or "-",
+                    _AVAILABILITY_STATES.get(state, state or "-"),
+                    item.get("summary") or item.get("description") or "-",
+                ]
+            )
+        lines.extend(
+            _markdown_table(
+                ["#", "Skill", "Version", "Install state", "Description"],
+                rows,
+                limit=110,
+            )
+        )
+    else:
+        lines.append("repo skills (recommended install order): none")
+    other = list(payload.get("other_installed") or [])
+    if other:
+        lines.append("other installed skills outside this repo:")
+        other_rows = [
+            [
+                item.get("slug") or item.get("name"),
+                item.get("installed_revision")
+                if item.get("installed_revision") is not None
+                else "-",
+                item.get("description") or item.get("summary") or "-",
+            ]
+            for item in other
+        ]
+        lines.extend(
+            _markdown_table(
+                ["Skill", "Revision", "Description"], other_rows, limit=110
+            )
+        )
     lines.append(str(payload.get("summary") or ""))
     lines.append(f"next: {payload.get('next')}")
     return lines

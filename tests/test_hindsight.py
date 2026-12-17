@@ -258,8 +258,8 @@ class HindsightIntegrationTests(unittest.TestCase):
 class HindsightDocsTests(unittest.TestCase):
     def test_hindsight_skills_are_documented_as_separate_skills(self) -> None:
         expected = {
-            "hindsight-memory": "order: 20",
-            "hindsight-setup": "order: 30",
+            "hindsight-setup": "order: 20",
+            "hindsight-memory": "order: 30",
             "hindsight-value-check": "order: 40",
         }
         for slug, order_line in expected.items():

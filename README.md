@@ -31,8 +31,8 @@ openbot-generic-skills/
 │   └── integrations/                # dokploy.py panel client, hindsight.py API/bank helpers
 ├── skills/
 │   ├── dokploy-panel-access/        # Dokploy API skill
-│   ├── hindsight-memory/            # agent memory behavior, bank from AGENTS.md
 │   ├── hindsight-setup/             # operator onboarding + checklist/template
+│   ├── hindsight-memory/            # agent memory behavior, bank from AGENTS.md
 │   └── hindsight-value-check/       # read-only memory quality/cost audit
 └── tests/                           # library, Hindsight integration, doctor tests and fixtures
 ```
@@ -139,15 +139,17 @@ python3 bootstrap.py selftest
 
 `setup` installs or updates only the shared library, records this repo skill's
 config and manifest, then prints a report: ready state, shared library status,
-the skills in the repo with their functions, and the recommended install order.
-It never installs, copies or publishes any skill. `AGENTS.md` tells an agent to
-run it after clone or pull, report that status to the owner, and stop until the
-owner asks for a specific skill.
+the skills in the repo in recommended install order as a numbered Markdown
+table with version and a short description column, and the next step. It never
+installs, copies or publishes any skill. `AGENTS.md` tells an agent to run it
+after clone or pull, report that status to the owner as the printed table (not
+a comma-separated list of names), and stop until the owner asks for a specific
+skill.
 
 The catalog scans `skills/*/SKILL.md` frontmatter for `name`, `description` and
 integer `order`, and runs each skill's `scripts/skill.py describe` for its
-version, summary and functions. Skills are listed by ascending `order`, then
-slug.
+version, summary and functions (`describe --json` keeps the full data).
+Skills are listed by ascending `order`, then slug.
 
 `uninstall` removes only the repository skill's managed config/state folder.
 The host shared library at `<Shared>/openbot-skillkit/` and any installed skill
@@ -167,24 +169,39 @@ Agents use `catalog` for questions like "yeni ne skill var" and `availability`
 for "kurulu olmayan ne skill var"; neither command installs or refreshes
 anything by itself.
 
+Without `--json`, `catalog`, `setup`, `status` and `availability` print numbered
+Markdown tables with `#`, `Skill`, `Version` and `Description` columns in
+recommended install order. `availability` adds an `Install state` column and
+lists other installed skills outside this repo in a separate table. Agents
+relay the table as printed and keep the row numbers, so the owner can approve
+an install by number; never collapse the table into a comma-separated line of
+names.
+
 ## Hindsight skills
 
-Three focused skills share `lib/openbot_skillkit/integrations/hindsight.py`:
+Three focused skills share `lib/openbot_skillkit/integrations/hindsight.py` and
+are listed in dependency order after the independent `dokploy-panel-access`:
 
-- **`hindsight-memory`**: long-term memory behavior rules; the bank id comes
-  from the agent workspace `AGENTS.md` section `## Hindsight memory`. The
-  deterministic CLI verifies assignment, gate and manifest; no host config keys.
-- **`hindsight-setup`**: operator-only host onboarding. It asks the owner (or
-  reads config/env) for a Hindsight base URL reachable from the target host,
-  probes `/health` and banks with `probe`/`setup`, and provides `banks`,
-  `create-bank` (dry-run supported) and `import-template` (dry-run supported).
-  It does not assume Docker, a single service name, or a fixed network layout.
-  Optional Bearer auth uses `api_key_env` from the environment or OpenBot Vault.
-- **`hindsight-value-check`**: deterministic read-only quality, cost and
-  stale-fact audit (`report`), with setup, status, gate, verify, uninstall and
-  offline selftest. Config lives under
+- **`hindsight-setup`** (`order: 20`): operator-only host onboarding. It asks
+  the owner (or reads config/env) for a Hindsight base URL reachable from the
+  target host, probes `/health` and banks with `probe`/`setup`, and provides
+  `banks`, `create-bank` (dry-run supported) and `import-template` (dry-run
+  supported). It does not assume Docker, a single service name, or a fixed
+  network layout. Optional Bearer auth uses `api_key_env` from the environment
+  or OpenBot Vault. It must come before `hindsight-memory` because it registers
+  the host MCP server, creates the bank, installs the memory skill on selected
+  agents and writes the `AGENTS.md` bank line; without enrollment the memory
+  skill exits with status `2` ("enrollment needed").
+- **`hindsight-memory`** (`order: 30`): long-term memory behavior rules; the
+  bank id comes from the agent workspace `AGENTS.md` section
+  `## Hindsight memory`. The deterministic CLI verifies assignment, gate and
+  manifest; no host config keys.
+- **`hindsight-value-check`** (`order: 40`): deterministic read-only quality,
+  cost and stale-fact audit (`report`), with setup, status, gate, verify,
+  uninstall and offline selftest. Config lives under
   `<Shared>/openbot-config/skills/hindsight-value-check/` with
-  `golden-questions.json` and probe state.
+  `golden-questions.json` and probe state. It needs a working setup and real
+  usage data, so it comes last.
 
 Each skill folder is installable only through OpenBot local skill tools using
 `install-guide` / `refresh-guide`; bootstrap never installs them.
