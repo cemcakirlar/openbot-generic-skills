@@ -10,7 +10,7 @@ when interpretation or wording is actually needed.
 openbot-generic-skills/
 ├── AGENTS.md                        # repository entry point: run bootstrap after pull
 ├── bootstrap.py                     # install/status the shared library on a host
-├── pyrefly.toml                     # editor import root: lib/
+├── pyrefly.toml                     # editor import roots: lib/ and skill scripts
 ├── .github/workflows/ci.yml
 ├── lib/openbot_skillkit/            # shared library, concept per module
 │   ├── paths.py                     # shared config tree and skill folders

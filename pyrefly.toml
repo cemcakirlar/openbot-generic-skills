@@ -1,3 +1,6 @@
-# Editor and CLI import root for the shared package.
-# Installed skill copies resolve it at runtime via skillkit_bootstrap.py.
-search-path = ["lib"]
+# Editor and CLI import roots for the shared package and skill-local helpers.
+# Installed skill copies resolve openbot_skillkit at runtime via skillkit_bootstrap.py.
+search-path = [
+    "lib",
+    "skills/dokploy-panel-access/scripts",
+]
