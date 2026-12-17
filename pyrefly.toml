@@ -1,3 +1,6 @@
+# Use Pyrefly for navigation only in this repository; silence all diagnostics.
+preset = "off"
+
 # Editor and CLI import roots for the shared package and skill-local helpers.
 # Installed skill copies resolve openbot_skillkit at runtime via skillkit_bootstrap.py.
 search-path = [
