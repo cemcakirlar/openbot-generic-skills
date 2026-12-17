@@ -23,6 +23,13 @@ repository checkout's `lib/`, then the host shared install at
 the `openbot-generic-skills` repository with `python3 bootstrap.py` (see that
 repository's `AGENTS.md`).
 
+Install or update this skill itself only through OpenBot's local skill tools:
+`openbot.create_skill` or `openbot.revise_skill` with the workspace-relative
+folder `developer/openbot-generic-skills/skills/dokploy-panel-access`, then
+`openbot.install_local_skill` for other agents. Never copy this folder into
+`.agents/skills/` or `.claude/skills/` by hand; manual copies are unmanaged and
+show "OpenBot did not install this skill...".
+
 If the shared library is missing, unreadable, or has an incompatible
 `SKILLKIT_API`, the command prints `ASK:` (or a JSON payload when `--json` is
 passed) and exits `2` without traceback or automatic repair. The message asks

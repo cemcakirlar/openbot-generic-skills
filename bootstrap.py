@@ -96,6 +96,7 @@ COMMANDS = {
     "status": "read-only readiness check with library, setup state and skill catalog",
     "gate": "deterministic wake decision: missing or stale setup or changed repo state",
     "catalog": "list skills in this repo with functions and recommended install order",
+    "install-guide": "print the OpenBot local skill tool steps for a repo skill without copying files",
     "verify": "re-read the shared install and repo setup to confirm they are ready",
     "uninstall": "list then remove only this repo skill's managed data folder",
     "selftest": "run the offline test suites without touching the real host config",
@@ -112,13 +113,22 @@ KNOWN_COMMANDS = (
     "status",
     "gate",
     "catalog",
+    "install-guide",
     "verify",
     "uninstall",
     "selftest",
 )
 NEXT_REPORT = (
-    "report this status to the owner and stop; install a skill only when the owner asks"
+    "report this status to the owner and stop; install a skill only when the owner asks, "
+    "then use OpenBot local skill tools (create_skill/revise_skill); never copy files "
+    "into .agents/skills or .claude/skills"
 )
+SKILL_INSTALL_METHOD = "openbot-local-skill-tools"
+SKILL_INSTALL_NEVER = [
+    "copy, rsync, or write a skill folder directly into .agents/skills or .claude/skills",
+    "create .openbot-managed.json or edit installed copies by hand",
+    "delete a skill folder under .agents/skills or .claude/skills by hand",
+]
 
 
 def _quote(value: str) -> str:
@@ -174,6 +184,88 @@ def _first_sentence(text: str) -> str:
         if index != -1:
             best = min(best, index + 1)
     return cleaned[:best].strip()
+
+
+def _workspace_root(repo_root: str | os.PathLike[str] = REPO_ROOT) -> pathlib.Path | None:
+    root = pathlib.Path(repo_root).resolve()
+    for folder in (root, *root.parents):
+        if (
+            (folder / ".openbot").is_dir()
+            or (folder / ".agents").is_dir()
+            or (folder / ".claude").is_dir()
+        ):
+            return folder
+    for folder in (root, *root.parents):
+        if folder.name == "developer":
+            return folder.parent
+    return None
+
+
+def _workspace_relative_path(
+    path: str | os.PathLike[str], repo_root: str | os.PathLike[str] = REPO_ROOT
+) -> str | None:
+    root = _workspace_root(repo_root)
+    if root is None:
+        return None
+    try:
+        return pathlib.Path(path).resolve().relative_to(root).as_posix()
+    except (OSError, ValueError):
+        return None
+
+
+def _skill_install_steps(item: dict[str, Any]) -> list[str]:
+    source = item.get("workspace_relative_path") or f"<workspace-relative path to {item['path']}>"
+    slug = item["slug"]
+    return [
+        f"Call openbot.list_local_skills and look for slug {slug}.",
+        "If it is absent, call openbot.create_skill with "
+        f'{{"sourcePath": "{source}"}}; this saves it to the shared local skill '
+        "library and installs it for this agent.",
+        "If it is present, call openbot.read_local_skill to read its skillId and "
+        "version, then call openbot.revise_skill with skillId, "
+        f'expectedRevision=version and sourcePath "{source}" to publish this repo version.',
+        "For another agent, call openbot.install_local_skill with agentId, skillId "
+        "and revision; never copy files.",
+        "To remove an installed skill, call openbot.uninstall_skill; never delete "
+        "folders under .agents/skills or .claude/skills by hand.",
+    ]
+
+
+def _install_guidance(item: dict[str, Any] | None = None) -> dict[str, Any]:
+    if item is not None:
+        steps = _skill_install_steps(item)
+        source = item.get("workspace_relative_path")
+    else:
+        steps = [
+            "Run python3 bootstrap.py install-guide <slug> --json for one skill.",
+            "Call openbot.list_local_skills and match the skill slug.",
+            "If absent, call openbot.create_skill with sourcePath set to the skill "
+            "folder relative to this agent workspace; it saves to the shared local "
+            "skill library and installs it for this agent.",
+            "If present, call openbot.read_local_skill for skillId and version, then "
+            "call openbot.revise_skill with expectedRevision=version and the same "
+            "sourcePath.",
+            "For another agent, call openbot.install_local_skill with agentId, "
+            "skillId and revision; never copy files.",
+            "To remove an installed skill, call openbot.uninstall_skill; never "
+            "delete folders under .agents/skills or .claude/skills by hand.",
+        ]
+        source = None
+    return {
+        "method": SKILL_INSTALL_METHOD,
+        "automatic": False,
+        "tools": [
+            "openbot.list_local_skills",
+            "openbot.read_local_skill",
+            "openbot.create_skill",
+            "openbot.revise_skill",
+            "openbot.install_local_skill",
+            "openbot.uninstall_skill",
+        ],
+        "never": list(SKILL_INSTALL_NEVER),
+        "source_path": source,
+        "steps": steps,
+    }
 
 
 def _describe_skill(skill_dir: pathlib.Path, repo_root: pathlib.Path) -> dict[str, Any]:
@@ -246,7 +338,10 @@ def build_catalog(repo_root: str | os.PathLike[str] = REPO_ROOT) -> list[dict[st
             "commands": commands,
             "order": order,
             "path": f"skills/{slug}",
+            "absolute_path": str(child.resolve()),
+            "workspace_relative_path": _workspace_relative_path(child.resolve(), root),
         }
+        entry["install_steps"] = _skill_install_steps(entry)
         entries.append(entry)
     entries.sort(key=lambda item: (int(item["order"]), str(item["slug"])))
     return entries
@@ -307,6 +402,12 @@ def _catalog_lines(skills: list[dict[str, Any]]) -> list[str]:
         if functions:
             lines.append("     functions: " + ", ".join(functions))
         lines.append(f"     path: {item.get('path', '')}")
+        if item.get("workspace_relative_path"):
+            lines.append(f"     workspace path: {item['workspace_relative_path']}")
+        lines.append(
+            f"     install: OpenBot local skill tools only; run python3 bootstrap.py "
+            f"install-guide {item.get('slug', '')} (never copy into .agents/skills or .claude/skills)"
+        )
     return lines
 
 
@@ -337,6 +438,11 @@ def _report_lines(payload: dict[str, Any]) -> list[str]:
     if repo_state and not repo_state.get("configured") and skillkit.get("ok"):
         lines.append("repo setup: not configured; run python3 bootstrap.py")
     lines.append("skills installed automatically: none")
+    lines.append(
+        "skill install method: OpenBot local skill tools only (openbot.create_skill or "
+        "openbot.revise_skill with the workspace-relative skill folder); never copy files "
+        "into .agents/skills or .claude/skills"
+    )
     lines.extend(_catalog_lines(list(payload.get("skills") or [])))
     next_value = payload.get("next")
     if isinstance(next_value, str) and next_value:
@@ -394,6 +500,7 @@ def _report_payload(
         "skills": skills,
         "recommended_install_order": [item["slug"] for item in skills],
         "skills_installed_by_bootstrap": [],
+        "install_guidance": _install_guidance(),
         "problems": list(problems or []),
         "next": next_value,
     }
@@ -410,6 +517,7 @@ def cmd_describe(_args: Any) -> int:
         "config_keys": [],
         "automatic_skill_install": False,
         "commands": COMMANDS,
+        "install_guidance": _install_guidance(),
         "skills": catalog,
         "recommended_install_order": [item["slug"] for item in catalog],
         "skillkit": {
@@ -517,8 +625,66 @@ def cmd_catalog(args: Any) -> int:
         "skills": catalog,
         "recommended_install_order": [item["slug"] for item in catalog],
         "skills_installed_by_bootstrap": [],
+        "install_guidance": _install_guidance(),
     }
     console.emit(args.json, payload, "\n".join(_catalog_lines(catalog)))
+    return console.EXIT_OK
+
+
+def cmd_install_guide(args: Any) -> int:
+    catalog = build_catalog(REPO_ROOT)
+    requested = getattr(args, "slug", None)
+    if requested:
+        selected = [
+            item for item in catalog if item["slug"] == requested or item.get("name") == requested
+        ]
+        if not selected:
+            return _error(args, f"unknown skill: {requested}; run: python3 bootstrap.py catalog")
+    else:
+        selected = catalog
+    items = [
+        {
+            "slug": item["slug"],
+            "name": item.get("name"),
+            "version": item.get("version"),
+            "folder": item["path"],
+            "absolute_path": item.get("absolute_path"),
+            "workspace_relative_path": item.get("workspace_relative_path"),
+            "steps": _skill_install_steps(item),
+        }
+        for item in selected
+    ]
+    guidance = _install_guidance(selected[0] if len(selected) == 1 else None)
+    payload: dict[str, Any] = {
+        "ok": True,
+        "name": SLUG,
+        "method": SKILL_INSTALL_METHOD,
+        "automatic": False,
+        "never": list(SKILL_INSTALL_NEVER),
+        "skills": items,
+        "guidance": guidance,
+        "next": "use OpenBot local skill tools; never copy files into .agents/skills or .claude/skills",
+    }
+    if len(items) == 1:
+        payload["slug"] = items[0]["slug"]
+        payload["source_path"] = items[0]["workspace_relative_path"]
+    lines = [
+        "install with OpenBot local skill tools only; never copy files into "
+        ".agents/skills or .claude/skills"
+    ]
+    for item in items:
+        version = f" (v{item['version']})" if item.get("version") else ""
+        lines.append(f"skill: {item['slug']}{version}")
+        if item.get("workspace_relative_path"):
+            lines.append(f"sourcePath (workspace-relative): {item['workspace_relative_path']}")
+        else:
+            lines.append(
+                "sourcePath: use the folder path inside your agent workspace: "
+                f"{item.get('absolute_path') or item['folder']}"
+            )
+        for index, step in enumerate(item["steps"], 1):
+            lines.append(f"  {index}. {step}")
+    console.emit(args.json, payload, "\n".join(lines))
     return console.EXIT_OK
 
 
@@ -704,6 +870,11 @@ def build_parser() -> console.Parser:
     child = sub.add_parser("catalog", help=COMMANDS["catalog"])
     child.add_argument("--json", action="store_true")
     child.set_defaults(func=cmd_catalog)
+
+    child = sub.add_parser("install-guide", help=COMMANDS["install-guide"])
+    child.add_argument("slug", nargs="?", help="skill slug to install through OpenBot local skill tools")
+    child.add_argument("--json", action="store_true")
+    child.set_defaults(func=cmd_install_guide)
 
     child = sub.add_parser("verify", help=COMMANDS["verify"])
     _add_shared_args(child)

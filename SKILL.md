@@ -11,17 +11,25 @@ status report listing the skills in the repository with their functions and
 recommended install order. The repository never installs, copies or publishes
 any skill by itself.
 
+Keep this checkout at `developer/openbot-generic-skills` inside your own agent
+workspace. On a fresh server, from the workspace root:
+
+```bash
+git clone https://github.com/cemcakirlar/openbot-generic-skills developer/openbot-generic-skills
+```
+
 Run every command from the repository root with `python3 bootstrap.py <command>`
 (on Windows use `python bootstrap.py <command>`). With no command it runs
 `setup`.
 
 | Command | Type | What it does |
 | --- | --- | --- |
-| `describe` | query | Print the repository skill signature, commands, catalog and skillkit source as JSON. |
+| `describe` | query | Print the repository skill signature, commands, catalog, install guidance and skillkit source as JSON. |
 | `setup [--shared-root PATH] [--json]` | action | Install or update only the shared library, write this repo skill's config and manifest, and print the readiness report. Exit 0 ready, 2 shared folder or answer needed, 1 error. |
 | `status [--shared-root PATH] [--json]` | query | Read-only check of the shared install, repo setup state and skill catalog. Exit 0 ready, 2 setup or update needed, 1 invalid install. |
 | `gate [--force] [--status] [--shared-root PATH]` | decision | Deterministic routine gate. Last line is JSON `{"wakeAgent": true|false, "reason": "..."}`. Wakes on missing or stale setup, changed repo files or `--force`; `--status` does not write state. |
 | `catalog [--json]` | query | List skills in this repo with functions and recommended install order. |
+| `install-guide [SLUG] [--json]` | query | Print the exact OpenBot local skill tool steps and workspace-relative `sourcePath` for installing a skill. Never copies files. |
 | `verify [--shared-root PATH] [--json]` | query | Re-read the shared install and repo setup. Exit 0 verified, 3 mismatch. |
 | `uninstall [--dry-run | --yes] [--shared-root PATH] [--json]` | action | Dry run lists this repo skill's managed data folder; `--yes` removes only `<Shared>/openbot-config/skills/openbot-generic-skills/`. The host shared library and installed skill copies stay untouched. |
 | `selftest` | test | Run the offline library tests and every skill's offline selftest. Exit 0 passed, 1 failed. |
@@ -35,6 +43,29 @@ Run `python3 bootstrap.py`. It installs or updates the host-wide library at
 `<Shared>/openbot-skillkit/lib/openbot_skillkit/` with `install.json` hashes,
 then prints the status report. Relay that report to the owner and stop. Do not
 install any skill until the owner names one and asks for it.
+
+## Installing a skill through OpenBot
+
+Only folders under `skills/<slug>/` are installable skills; this root `SKILL.md`
+is repository documentation. Never copy, rsync, move or write a skill folder
+into `.agents/skills/` or `.claude/skills/` by hand, and never create
+`.openbot-managed.json` manually. Manual copies show "OpenBot did not install
+this skill..." and are not shared with other agents.
+
+When the owner asks to install a skill:
+1. Run `python3 bootstrap.py install-guide <slug> --json`.
+2. Call `openbot.list_local_skills` and match the slug.
+3. If absent, call `openbot.create_skill` with the workspace-relative
+   `sourcePath` from the guide (for example
+   `developer/openbot-generic-skills/skills/dokploy-panel-access`). This saves
+   it to the shared local skill library and installs it for this agent.
+4. If present, call `openbot.read_local_skill` for `skillId` and `version`, then
+   call `openbot.revise_skill` with `skillId`, `expectedRevision=version` and
+   the same `sourcePath`.
+5. For another agent, call `openbot.install_local_skill` with `agentId`,
+   `skillId` and `revision`. Never copy files to that agent.
+6. Remove installed skills with `openbot.uninstall_skill`, never by deleting
+   folders under `.agents/skills/` or `.claude/skills/`.
 
 ## Installed skills and the shared library
 

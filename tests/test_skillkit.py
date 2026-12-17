@@ -1034,6 +1034,15 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(payload["skills"][0]["slug"], "dokploy-panel-access")
         self.assertIn("get", payload["skills"][0]["commands"])
         self.assertIn("setup", payload["skills"][0]["commands"])
+        self.assertEqual(payload["install_guidance"]["method"], "openbot-local-skill-tools")
+        self.assertFalse(payload["install_guidance"]["automatic"])
+        self.assertTrue(payload["install_guidance"]["never"])
+        self.assertTrue(
+            any("openbot.create_skill" in step for step in payload["skills"][0]["install_steps"])
+        )
+        self.assertTrue(
+            any("never copy" in item or ".agents/skills" in item for item in payload["install_guidance"]["never"])
+        )
 
         proc = run("--shared-root", shared, "--json")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -1079,9 +1088,20 @@ class InstallTests(unittest.TestCase):
         self.assertFalse(described["automatic_skill_install"])
         self.assertEqual(
             set(described["commands"]),
-            {"describe", "setup", "status", "gate", "catalog", "verify", "uninstall", "selftest"},
+            {
+                "describe",
+                "setup",
+                "status",
+                "gate",
+                "catalog",
+                "install-guide",
+                "verify",
+                "uninstall",
+                "selftest",
+            },
         )
         self.assertEqual(described["recommended_install_order"], ["dokploy-panel-access"])
+        self.assertEqual(described["install_guidance"]["method"], "openbot-local-skill-tools")
         self.assertEqual(described["skillkit"]["source"], "repo")
         self.assertEqual(described["skillkit"]["api"], 1)
 
@@ -1091,6 +1111,34 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(catalog["recommended_install_order"], ["dokploy-panel-access"])
         self.assertIn("get", catalog["skills"][0]["commands"])
         self.assertEqual(catalog["skills_installed_by_bootstrap"], [])
+        self.assertEqual(catalog["install_guidance"]["method"], "openbot-local-skill-tools")
+        self.assertIn("workspace_relative_path", catalog["skills"][0])
+        self.assertIn("absolute_path", catalog["skills"][0])
+
+        proc = run("install-guide", "dokploy-panel-access", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        guide = json.loads(proc.stdout)
+        self.assertEqual(guide["method"], "openbot-local-skill-tools")
+        self.assertFalse(guide["automatic"])
+        self.assertEqual(guide["slug"], "dokploy-panel-access")
+        self.assertEqual(guide["skills"][0]["slug"], "dokploy-panel-access")
+        self.assertIn("source_path", guide)
+        self.assertTrue(any("openbot.list_local_skills" in step for step in guide["skills"][0]["steps"]))
+        self.assertTrue(any("openbot.create_skill" in step for step in guide["skills"][0]["steps"]))
+        self.assertTrue(any("openbot.revise_skill" in step for step in guide["skills"][0]["steps"]))
+        self.assertTrue(any("openbot.install_local_skill" in step for step in guide["skills"][0]["steps"]))
+        self.assertTrue(any(".agents/skills" in item for item in guide["never"]))
+        self.assertIn("never copy", guide["next"])
+
+        proc = run("status", "--shared-root", shared)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("skill install method: OpenBot local skill tools only", proc.stdout)
+        self.assertIn("install-guide dokploy-panel-access", proc.stdout)
+        self.assertIn("never copy", proc.stdout)
+
+        proc = run("install-guide", "missing-skill", "--json")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["status"], "error")
 
         proc = run("verify", "--shared-root", shared, "--json")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -1213,7 +1261,9 @@ class InstallTests(unittest.TestCase):
         self.assertTrue(any("git checkout -- lib" in item for item in payload["recovery"]["options"]))
 
     def test_catalog_order_and_fallback_summaries(self) -> None:
-        mini = self.tmp / "mini-repo"
+        workspace = self.tmp / "AgentWorkspace"
+        (workspace / ".agents").mkdir(parents=True)
+        mini = workspace / "developer" / "mini-repo"
         skills = mini / "skills"
         (skills / "b-skill").mkdir(parents=True)
         (skills / "a-skill").mkdir(parents=True)
@@ -1237,6 +1287,25 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(catalog[0]["summary"], "First skill.")
         self.assertEqual(catalog[2]["summary"], "Second skill.")
         self.assertEqual(catalog[0]["path"], "skills/a-skill")
+        self.assertEqual(catalog[0]["absolute_path"], str((skills / "a-skill").resolve()))
+        self.assertEqual(
+            catalog[0]["workspace_relative_path"],
+            "developer/mini-repo/skills/a-skill",
+        )
+        self.assertTrue(any("openbot.create_skill" in step for step in catalog[0]["install_steps"]))
+
+        fallback_workspace = self.tmp / "AgentNoMarker"
+        fallback_repo = fallback_workspace / "developer" / "mini-two"
+        (fallback_repo / "skills" / "x-skill").mkdir(parents=True)
+        (fallback_repo / "skills" / "x-skill" / "SKILL.md").write_text(
+            "---\nname: xskill\ndescription: X skill.\n---\n",
+            encoding="utf-8",
+        )
+        fallback_catalog = repo_bootstrap.build_catalog(fallback_repo)
+        self.assertEqual(
+            fallback_catalog[0]["workspace_relative_path"],
+            "developer/mini-two/skills/x-skill",
+        )
 
     def test_status_rejects_unsafe_manifest(self) -> None:
         install_mod.install(shared_root=self.shared, source=self.source)

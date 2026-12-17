@@ -3,9 +3,20 @@
 This repository is the source of truth for OpenBot's generic capability skills
 and their shared Python library, `openbot_skillkit`. The repository itself
 works like a skill collection with the standard entry point `bootstrap.py`:
-it handles repository setup, status, gate, verify, catalog, uninstall and
-selftest through `lib/openbot_skillkit`. Individual skills keep their own
-`SKILL.md`; this file starts the repository-level workflow.
+it handles repository setup, status, gate, verify, catalog, install-guide,
+uninstall and selftest through `lib/openbot_skillkit`. Individual skills keep
+their own `SKILL.md`; this file starts the repository-level workflow.
+
+## Where this checkout lives
+
+Clone or keep this repository at `developer/openbot-generic-skills` inside
+your **own** agent workspace, never in another agent's workspace and never in
+`.agents/skills/` or `.claude/skills/`. On a fresh server, from your workspace
+root run:
+
+```bash
+git clone https://github.com/cemcakirlar/openbot-generic-skills developer/openbot-generic-skills
+```
 
 ## After clone or pull
 
@@ -33,8 +44,9 @@ python3 bootstrap.py
   owner explicitly names a skill and asks for it. `bootstrap.py` never installs
   skills.
 - Repository commands follow the same contract as skills: `describe`, `setup`
-  (default), `status`, `gate`, `catalog`, `verify`, `uninstall`, `selftest`.
-  Use `--json` on commands that support it for machine-readable output.
+  (default), `status`, `gate`, `catalog`, `install-guide`, `verify`,
+  `uninstall`, `selftest`. Use `--json` on commands that support it for
+  machine-readable output.
 - `python3 bootstrap.py status` is read-only and reports the shared install,
   repo setup state and catalog. `verify` exits `3` when the host copy is
   missing or out of date. `gate` prints the deterministic `wakeAgent` decision.
@@ -45,6 +57,43 @@ python3 bootstrap.py
   standard library and this checkout. If this checkout's own `lib/` source is
   missing or broken, `bootstrap.py` prints `ASK:` (or JSON with `--json`) with
   recovery options and exits `2` without changing anything.
+
+## Installing a skill (OpenBot local skill tools only)
+
+Only folders under `skills/<slug>/` are installable skills. The repo-root
+`SKILL.md` documents this repository entry point and is not installed as a
+skill.
+
+Never copy, rsync, move, or write a skill folder directly into
+`.agents/skills/` or `.claude/skills/`, and never create `.openbot-managed.json`
+by hand. OpenBot marks such manual copies with "OpenBot did not install this
+skill..." and they are not in the shared local skill library, so other agents
+cannot install them. OpenBot must perform every skill installation.
+
+When the owner asks to install a skill (for example "install skill 1"):
+1. Map the number to the slug in recommended install order from the latest
+   report or `python3 bootstrap.py catalog --json`.
+2. Run `python3 bootstrap.py install-guide <slug> --json` and follow it.
+3. Use OpenBot's local skill tools exactly:
+   - `openbot.list_local_skills` to check whether the slug already exists.
+   - If absent: `openbot.create_skill` with `sourcePath` set to the
+     workspace-relative folder, for example
+     `developer/openbot-generic-skills/skills/dokploy-panel-access`. It saves
+     the skill to the shared local skill library and installs it for this
+     agent.
+   - If present: `openbot.read_local_skill` for `skillId` and `version`, then
+     `openbot.revise_skill` with `skillId`, `expectedRevision` set to that
+     version, and the same `sourcePath`. It publishes the repo version and
+     installs it for this agent.
+   - For another agent: `openbot.install_local_skill` with `agentId`,
+     `skillId`, and `revision`. Never copy files to that agent.
+   - To remove an installed skill: `openbot.uninstall_skill`; never delete a
+     skill folder under `.agents/skills/` or `.claude/skills/` by hand.
+4. The source folder must be inside your agent workspace and OpenBot requires a
+   workspace-relative `sourcePath`. If the checkout is outside the workspace,
+   stop and report what is missing; do not copy the skill manually.
+5. Report the returned skill id and revision. Do not install the skill for
+   yourself again after `create_skill` or `revise_skill`.
 
 ## How installed skills find the library
 

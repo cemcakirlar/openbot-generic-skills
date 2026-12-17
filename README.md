@@ -56,6 +56,31 @@ Modules are grouped by concept and boundary, not by query/action folders. The
 query/action distinction stays in function names: `load`/`save`,
 `read_state`/`write_state`, `get`/`post`, `inspect`/`uninstall`.
 
+## Checkout location and installing skills
+
+Keep this repository at `developer/openbot-generic-skills` inside the agent's
+own workspace. On a fresh server, from the workspace root:
+
+```bash
+git clone https://github.com/cemcakirlar/openbot-generic-skills developer/openbot-generic-skills
+```
+
+Only folders under `skills/<slug>/` are installable skills; the root
+`SKILL.md` documents the repository entry point. Never copy, rsync, move or
+write a skill folder directly into `.agents/skills/` or `.claude/skills/`, and
+never create `.openbot-managed.json` by hand. Manual copies show "OpenBot did
+not install this skill..." and are not shared with other agents.
+
+When the owner asks to install a skill, run
+`python3 bootstrap.py install-guide <slug> --json` and use OpenBot's local
+skill tools: `openbot.list_local_skills`; if absent `openbot.create_skill` with
+the workspace-relative `sourcePath`; if present `openbot.read_local_skill`
+then `openbot.revise_skill` with `skillId`, `expectedRevision` and `sourcePath`;
+for another agent `openbot.install_local_skill` with `agentId`, `skillId` and
+`revision`; removal only through `openbot.uninstall_skill`. OpenBot requires a
+workspace-relative source path inside the agent workspace, for example
+`developer/openbot-generic-skills/skills/dokploy-panel-access`.
+
 ## Repository entry point
 
 The repository itself behaves like a skill collection using the same shared
@@ -68,6 +93,7 @@ python3 bootstrap.py                 # default: setup, install/update library an
 python3 bootstrap.py --shared-root /path/to/Shared
 python3 bootstrap.py status --json   # readiness, setup state and catalog
 python3 bootstrap.py catalog --json  # skills, functions and install order
+python3 bootstrap.py install-guide dokploy-panel-access --json
 python3 bootstrap.py verify          # 0 verified, 3 mismatch
 python3 bootstrap.py gate [--status] [--force]
 python3 bootstrap.py uninstall [--dry-run | --yes]
