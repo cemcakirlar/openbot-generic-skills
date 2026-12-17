@@ -86,7 +86,7 @@ All commands run from this skill folder with `python3 scripts/skill.py <command>
 | `get ENDPOINT [--param key=value ...]` | query | Call a read-only endpoint, for example `get project.all`. Prints the JSON response. |
 | `post ENDPOINT (--json JSON | --json-file PATH | --json -) [--dry-run]` | action | Call a write endpoint. `--dry-run` prints the method, URL and payload field names without sending or printing values. |
 | `verify [--json]` | query | Re-read the panel with `project.all` to confirm config and key still work after setup or a change. Exit 0 verified, 3 not verified. |
-| `uninstall [--dry-run | --yes] [--json]` | action | Dry run by default: list and list only this skill's data folder. `--yes` removes only `<Shared>/openbot-config/skills/dokploy-panel-access/`. |
+| `uninstall [--dry-run | --yes] [--json]` | action | Dry run by default: list only this skill's data folder. `--yes` removes only `<Shared>/openbot-config/skills/dokploy-panel-access/`. |
 | `selftest` | test | Run the offline end-to-end suite with a local fake panel and a temporary shared root. Exit 0 passed, 1 failed. |
 
 Exit codes: 0 success or ready, 1 error or failed check, 2 setup or an answer

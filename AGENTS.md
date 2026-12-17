@@ -253,10 +253,13 @@ library, run `bootstrap.py` so installed skill copies use the new shared copy.
 - Run the offline checks before pushing:
 
 ```bash
-python3 -m unittest discover -s tests -v
-python3 skills/dokploy-panel-access/scripts/skill.py selftest
-python3 bootstrap.py doctor
+python3 bootstrap.py selftest
 ```
+
+  That runs the library tests, every skill's offline selftest and the doctor
+  gate. The individual commands also work: `python3 -m unittest discover -s
+  tests -v`, `python3 skills/<slug>/scripts/skill.py selftest` and `python3
+  bootstrap.py doctor`.
 
   `doctor` checks the repository itself for owner-specific or host-specific
   data. Add a positive (`expect  v`) and a negative (`expect  x`) sample to
@@ -266,8 +269,8 @@ python3 bootstrap.py doctor
 - CI is manual-only so pushes stay fast. Run `gh workflow run ci.yml` (or use
   the Actions tab) for significant changes such as library, bootstrap, doctor,
   skill script, test or workflow edits, then check the result. The workflow
-  runs library tests, the Dokploy skill selftest and `bootstrap.py doctor` on
-  Linux, Windows and macOS.
+  runs `python bootstrap.py selftest` (library tests, every skill's selftest and
+  the doctor gate) on Linux, Windows and macOS.
 - New skills follow the common command contract in `README.md`, include
   `scripts/skillkit_bootstrap.py` so installed copies can find the shared
   library, and set an integer `order` in `SKILL.md` frontmatter for the

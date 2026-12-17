@@ -316,6 +316,14 @@ for the endpoint map. Highlights:
 Run locally from the repository root:
 
 ```bash
+python3 bootstrap.py selftest
+```
+
+That runs the library tests (`python3 -m unittest discover -s tests -v`),
+every skill's offline selftest and `python3 bootstrap.py doctor`. The
+individual steps also work on their own:
+
+```bash
 python3 -m unittest discover -s tests -v
 python3 skills/dokploy-panel-access/scripts/skill.py selftest
 python3 skills/hindsight-memory/scripts/skill.py selftest
@@ -345,8 +353,9 @@ from the Actions tab or with:
 gh workflow run ci.yml
 ```
 
-It runs the library tests, every skill's offline selftest and
-`python bootstrap.py doctor` on Linux, Windows and macOS. On a public
+It runs `python bootstrap.py selftest` on Linux, Windows and macOS, which covers
+the library tests, every skill's offline selftest and the genericness doctor
+gate; new skills under `skills/` are picked up automatically. On a public
 repository standard GitHub-hosted runners are free for every operating system;
 on a private
 repository the manual trigger avoids spending included Actions compute usage on

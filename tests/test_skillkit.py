@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import cast
 from unittest import mock
@@ -740,6 +741,22 @@ class NetTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             net.request_json("TRACE", self.base + "/get")
 
+    def test_http_error_closes_response_stream(self) -> None:
+        stream = io.BytesIO(b'{"error":"bad"}')
+        error = urllib.error.HTTPError(
+            "http://127.0.0.1/bad", 400, "Bad Request", {}, stream
+        )
+
+        class FakeOpener:
+            def open(self, request, timeout=0):
+                raise error
+
+        with mock.patch.object(net, "_OPENER", FakeOpener()):
+            with self.assertRaises(net.HttpError) as caught:
+                net.request_json("GET", "http://127.0.0.1/bad")
+        self.assertEqual(caught.exception.status, 400)
+        self.assertTrue(stream.closed)
+
     def test_unreachable(self) -> None:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.bind(("127.0.0.1", 0))
@@ -1017,6 +1034,9 @@ class InstallTests(unittest.TestCase):
             text = (REPO_ROOT / relative).read_text(encoding="utf-8")
             self.assertIn("Markdown table", text, relative)
             self.assertIn("comma-separated", text, relative)
+        workflow = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("python bootstrap.py selftest", workflow)
+        self.assertNotIn("skill.py selftest", workflow)
         catalog = repo_bootstrap.build_catalog(REPO_ROOT)
         self.assertEqual(
             [item["slug"] for item in catalog],
@@ -1484,6 +1504,36 @@ class InstallTests(unittest.TestCase):
         self.assertFalse(payload["recovery"]["automatic"])
         self.assertIn("could not be imported", payload["ask"])
         self.assertTrue(any("git checkout -- lib" in item for item in payload["recovery"]["options"]))
+
+    def test_workspace_root_ignores_home_dot_dirs(self) -> None:
+        home = self.tmp / "home-with-claude"
+        (home / ".claude").mkdir(parents=True)
+        (home / ".agents").mkdir()
+        repo = home / "Developer" / "personal" / "openbot" / "openbot-generic-skills"
+        repo.mkdir(parents=True)
+        env = {"HOME": str(home), "USERPROFILE": str(home)}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertIsNone(repo_bootstrap._workspace_root(repo))
+            self.assertEqual(
+                repo_bootstrap._repo_checkout_path(repo),
+                repo_bootstrap.REPO_WORKSPACE_PATH,
+            )
+        workspace = home / "AgentWorkspace"
+        (workspace / ".agents").mkdir(parents=True)
+        developer = workspace / "developer" / "openbot-generic-skills"
+        developer.mkdir(parents=True)
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(repo_bootstrap._workspace_root(developer), workspace.resolve())
+            self.assertEqual(
+                repo_bootstrap._workspace_relative_path(developer, developer),
+                "developer/openbot-generic-skills",
+            )
+        dot_openbot = home / "OpenBotWorkspace"
+        (dot_openbot / ".openbot").mkdir(parents=True)
+        checkout = dot_openbot / "checkouts" / "openbot-generic-skills"
+        checkout.mkdir(parents=True)
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(repo_bootstrap._workspace_root(checkout), dot_openbot.resolve())
 
     def test_catalog_order_and_fallback_summaries(self) -> None:
         workspace = self.tmp / "AgentWorkspace"

@@ -18,18 +18,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Library tests
-        run: python -m unittest discover -s tests -v
-      - name: Dokploy skill selftest
-        run: python skills/dokploy-panel-access/scripts/skill.py selftest
-      - name: Hindsight memory selftest
-        run: python skills/hindsight-memory/scripts/skill.py selftest
-      - name: Hindsight setup selftest
-        run: python skills/hindsight-setup/scripts/skill.py selftest
-      - name: Hindsight value-check selftest
-        run: python skills/hindsight-value-check/scripts/skill.py selftest
-      - name: Genericness gate
-        run: python bootstrap.py doctor
+      - name: Selftest (library tests, every skill selftest, doctor gate)
+        run: python bootstrap.py selftest
 
   other-platforms:
     strategy:
@@ -43,15 +33,5 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Library tests
-        run: python -m unittest discover -s tests -v
-      - name: Dokploy skill selftest
-        run: python skills/dokploy-panel-access/scripts/skill.py selftest
-      - name: Hindsight memory selftest
-        run: python skills/hindsight-memory/scripts/skill.py selftest
-      - name: Hindsight setup selftest
-        run: python skills/hindsight-setup/scripts/skill.py selftest
-      - name: Hindsight value-check selftest
-        run: python skills/hindsight-value-check/scripts/skill.py selftest
-      - name: Genericness gate
-        run: python bootstrap.py doctor
+      - name: Selftest (library tests, every skill selftest, doctor gate)
+        run: python bootstrap.py selftest

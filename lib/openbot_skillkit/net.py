@@ -108,6 +108,8 @@ def request_json(
             body = error.read(400).decode("utf-8", errors="replace").strip()
         except Exception:
             body = ""
+        finally:
+            error.close()
         raise HttpError(target, error.code, body) from None
     except urllib.error.URLError as error:
         raise UnreachableError(target, error.reason) from None

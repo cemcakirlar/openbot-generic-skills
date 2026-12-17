@@ -92,7 +92,7 @@ import doctor as doctor_mod  # noqa: E402
 
 
 SLUG = "openbot-generic-skills"
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 SUMMARY = (
     "Set up the shared openbot_skillkit on this host, report repository readiness "
     "with the skill catalog and recommended install order, and wait for the owner "
@@ -212,16 +212,21 @@ def _first_sentence(text: str) -> str:
 
 def _workspace_root(repo_root: str | os.PathLike[str] = REPO_ROOT) -> pathlib.Path | None:
     root = pathlib.Path(repo_root).resolve()
+    try:
+        home = pathlib.Path.home().resolve()
+    except (OSError, RuntimeError):
+        home = None
     for folder in (root, *root.parents):
-        if (
-            (folder / ".openbot").is_dir()
-            or (folder / ".agents").is_dir()
-            or (folder / ".claude").is_dir()
-        ):
+        if (folder / ".openbot").is_dir():
             return folder
     for folder in (root, *root.parents):
         if folder.name == "developer":
             return folder.parent
+    for folder in (root, *root.parents):
+        if folder == home:
+            continue
+        if (folder / ".agents").is_dir() or (folder / ".claude").is_dir():
+            return folder
     return None
 
 
