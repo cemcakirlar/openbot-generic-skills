@@ -1,0 +1,3 @@
+# Editor and CLI import root for the shared package.
+# Installed skill copies resolve it at runtime via skillkit_bootstrap.py.
+search-path = ["lib"]
