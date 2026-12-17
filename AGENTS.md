@@ -4,8 +4,9 @@ This repository is the source of truth for OpenBot's generic capability skills
 and their shared Python library, `openbot_skillkit`. The repository itself
 works like a skill collection with the standard entry point `bootstrap.py`:
 it handles repository setup, status, gate, verify, catalog, install-guide,
-uninstall and selftest through `lib/openbot_skillkit`. Individual skills keep
-their own `SKILL.md`; this file starts the repository-level workflow.
+refresh-guide, uninstall and selftest through `lib/openbot_skillkit`.
+Individual skills keep their own `SKILL.md`; this file starts the
+repository-level workflow.
 
 ## Where this checkout lives
 
@@ -44,9 +45,9 @@ python3 bootstrap.py
   owner explicitly names a skill and asks for it. `bootstrap.py` never installs
   skills.
 - Repository commands follow the same contract as skills: `describe`, `setup`
-  (default), `status`, `gate`, `catalog`, `install-guide`, `verify`,
-  `uninstall`, `selftest`. Use `--json` on commands that support it for
-  machine-readable output.
+  (default), `status`, `gate`, `catalog`, `install-guide`, `refresh-guide`,
+  `verify`, `uninstall`, `selftest`. Use `--json` on commands that support it
+  for machine-readable output.
 - `python3 bootstrap.py status` is read-only and reports the shared install,
   repo setup state and catalog. `verify` exits `3` when the host copy is
   missing or out of date. `gate` prints the deterministic `wakeAgent` decision.
@@ -94,6 +95,38 @@ When the owner asks to install a skill (for example "install skill 1"):
    stop and report what is missing; do not copy the skill manually.
 5. Report the returned skill id and revision. Do not install the skill for
    yourself again after `create_skill` or `revise_skill`.
+
+## Refreshing an installed skill ("son sürümü al")
+
+When the owner asks for the latest version of a skill without giving commands,
+for example `dokploy skill son sürümü al` or `dokploy skillini güncelle`,
+refresh that skill from this repository checkout yourself. After the owner
+pulls changes into this repo, the same flow republishes them to the agent.
+
+1. Open the checkout at `developer/openbot-generic-skills` inside your own
+   workspace. If it is missing, clone it there from
+   `https://github.com/cemcakirlar/openbot-generic-skills`.
+2. Run `git status --short`. If the checkout is clean, run
+   `git pull --ff-only`. If there are local changes or the pull cannot
+   fast-forward, stop and report what blocks it; never discard uncommitted work
+   or reset the checkout.
+3. From the repository root run `python3 bootstrap.py` so the shared
+   `openbot_skillkit` and repository state are updated on this host.
+4. Run `python3 bootstrap.py refresh-guide <slug> --json` and follow the steps:
+   `openbot.list_local_skills` to find the slug, then if it is present
+   `openbot.read_local_skill` for `skillId` and `version`, then
+   `openbot.revise_skill` with `expectedRevision=version` and the
+   workspace-relative `sourcePath`. If the slug is absent, call
+   `openbot.create_skill` with that `sourcePath` instead.
+5. `revise_skill` and `create_skill` install the new revision for this agent
+   only. If the owner also named another agent, call
+   `openbot.install_local_skill` with `agentId`, `skillId` and the new
+   `revision`. Never copy files.
+6. Report the skill version and new revision. Never edit or copy files under
+   `.agents/skills/` or `.claude/skills/` by hand.
+
+Only a folder under `skills/<slug>/` is refreshed. For a skill name that is
+not obvious from `catalog`, map it to the slug before running the guide.
 
 ## How installed skills find the library
 

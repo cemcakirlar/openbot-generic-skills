@@ -10,6 +10,8 @@ Run from a clone of openbot-generic-skills:
     python3 bootstrap.py --shared-root PATH
     python3 bootstrap.py status --json
     python3 bootstrap.py catalog --json
+    python3 bootstrap.py install-guide <slug> --json
+    python3 bootstrap.py refresh-guide <slug> --json
     python3 bootstrap.py verify
     python3 bootstrap.py gate [--status] [--force]
     python3 bootstrap.py uninstall [--dry-run | --yes]
@@ -85,6 +87,7 @@ except Exception as exc:  # broken or incomplete checkout lib/
 
 SLUG = "openbot-generic-skills"
 VERSION = "1.0.0"
+REPO_WORKSPACE_PATH = "developer/openbot-generic-skills"
 SUMMARY = (
     "Set up the shared openbot_skillkit on this host, report repository readiness "
     "with the skill catalog and recommended install order, and wait for the owner "
@@ -97,6 +100,7 @@ COMMANDS = {
     "gate": "deterministic wake decision: missing or stale setup or changed repo state",
     "catalog": "list skills in this repo with functions and recommended install order",
     "install-guide": "print the OpenBot local skill tool steps for a repo skill without copying files",
+    "refresh-guide": "print the pull, bootstrap and OpenBot local skill tool steps to refresh an installed repo skill",
     "verify": "re-read the shared install and repo setup to confirm they are ready",
     "uninstall": "list then remove only this repo skill's managed data folder",
     "selftest": "run the offline test suites without touching the real host config",
@@ -114,6 +118,7 @@ KNOWN_COMMANDS = (
     "gate",
     "catalog",
     "install-guide",
+    "refresh-guide",
     "verify",
     "uninstall",
     "selftest",
@@ -124,6 +129,14 @@ NEXT_REPORT = (
     "into .agents/skills or .claude/skills"
 )
 SKILL_INSTALL_METHOD = "openbot-local-skill-tools"
+SKILL_INSTALL_TOOLS = [
+    "openbot.list_local_skills",
+    "openbot.read_local_skill",
+    "openbot.create_skill",
+    "openbot.revise_skill",
+    "openbot.install_local_skill",
+    "openbot.uninstall_skill",
+]
 SKILL_INSTALL_NEVER = [
     "copy, rsync, or write a skill folder directly into .agents/skills or .claude/skills",
     "create .openbot-managed.json or edit installed copies by hand",
@@ -254,15 +267,77 @@ def _install_guidance(item: dict[str, Any] | None = None) -> dict[str, Any]:
     return {
         "method": SKILL_INSTALL_METHOD,
         "automatic": False,
-        "tools": [
-            "openbot.list_local_skills",
-            "openbot.read_local_skill",
-            "openbot.create_skill",
-            "openbot.revise_skill",
-            "openbot.install_local_skill",
-            "openbot.uninstall_skill",
-        ],
+        "tools": list(SKILL_INSTALL_TOOLS),
         "never": list(SKILL_INSTALL_NEVER),
+        "source_path": source,
+        "refresh_command": "python3 bootstrap.py refresh-guide <slug> --json",
+        "steps": steps,
+    }
+
+
+def _repo_checkout_path() -> str:
+    return _workspace_relative_path(REPO_ROOT) or REPO_WORKSPACE_PATH
+
+
+def _repo_refresh_steps() -> list[str]:
+    repo_path = _repo_checkout_path()
+    return [
+        "From your agent workspace, if the checkout is missing run: "
+        f"git clone {REPO_URL} {repo_path}",
+        f"In {repo_path} run git status --short; when the checkout is clean run "
+        "git pull --ff-only. If there are local changes or the pull cannot fast-forward, "
+        "stop and report what blocks it without discarding local changes.",
+        f"From {repo_path} run python3 bootstrap.py to update the shared openbot_skillkit "
+        "and repository state on this host.",
+    ]
+
+
+def _skill_refresh_steps(item: dict[str, Any]) -> list[str]:
+    source = item.get("workspace_relative_path") or f"<workspace-relative path to {item['path']}>"
+    slug = item["slug"]
+    return [
+        f"Call openbot.list_local_skills and look for slug {slug}.",
+        "If it is absent, call openbot.create_skill with "
+        f'{{"sourcePath": "{source}"}}; this saves the repo version to the shared '
+        "local skill library and installs it for this agent.",
+        "If it is present, call openbot.read_local_skill to read its skillId and "
+        "version, then call openbot.revise_skill with skillId, "
+        f'expectedRevision=version and sourcePath "{source}" to publish the repo '
+        "version and install it for this agent only.",
+        "For another agent, call openbot.install_local_skill with agentId, skillId "
+        "and the new revision; never copy files.",
+        "Report the repo skill version and new revision; never edit or copy files "
+        "under .agents/skills or .claude/skills by hand.",
+    ]
+
+
+def _refresh_guidance(item: dict[str, Any] | None = None) -> dict[str, Any]:
+    if item is not None:
+        steps = _skill_refresh_steps(item)
+        source = item.get("workspace_relative_path")
+    else:
+        steps = [
+            "Run python3 bootstrap.py refresh-guide <slug> --json for one skill.",
+            "Follow the repo refresh steps to pull and run bootstrap.py.",
+            "Call openbot.list_local_skills and match the skill slug.",
+            "If absent, call openbot.create_skill with the workspace-relative "
+            "sourcePath; if present, call openbot.read_local_skill for skillId and "
+            "version, then openbot.revise_skill with expectedRevision=version and "
+            "the same sourcePath to publish the repo version and install it for this "
+            "agent only.",
+            "For another agent, call openbot.install_local_skill with agentId, "
+            "skillId and the new revision; never copy files.",
+            "Never edit or copy files under .agents/skills or .claude/skills by hand.",
+        ]
+        source = None
+    return {
+        "method": SKILL_INSTALL_METHOD,
+        "automatic": False,
+        "tools": list(SKILL_INSTALL_TOOLS),
+        "never": list(SKILL_INSTALL_NEVER),
+        "repo_path": _repo_checkout_path(),
+        "repo_url": REPO_URL,
+        "repo_steps": _repo_refresh_steps(),
         "source_path": source,
         "steps": steps,
     }
@@ -407,6 +482,10 @@ def _catalog_lines(skills: list[dict[str, Any]]) -> list[str]:
         lines.append(
             f"     install: OpenBot local skill tools only; run python3 bootstrap.py "
             f"install-guide {item.get('slug', '')} (never copy into .agents/skills or .claude/skills)"
+        )
+        lines.append(
+            f"     refresh: pull this repo, run python3 bootstrap.py, then follow "
+            f"python3 bootstrap.py refresh-guide {item.get('slug', '')}"
         )
     return lines
 
@@ -688,6 +767,74 @@ def cmd_install_guide(args: Any) -> int:
     return console.EXIT_OK
 
 
+def cmd_refresh_guide(args: Any) -> int:
+    catalog = build_catalog(REPO_ROOT)
+    requested = getattr(args, "slug", None)
+    if requested:
+        selected = [
+            item for item in catalog if item["slug"] == requested or item.get("name") == requested
+        ]
+        if not selected:
+            return _error(args, f"unknown skill: {requested}; run: python3 bootstrap.py catalog")
+    else:
+        selected = catalog
+    items = [
+        {
+            "slug": item["slug"],
+            "name": item.get("name"),
+            "version": item.get("version"),
+            "folder": item["path"],
+            "absolute_path": item.get("absolute_path"),
+            "workspace_relative_path": item.get("workspace_relative_path"),
+            "steps": _skill_refresh_steps(item),
+        }
+        for item in selected
+    ]
+    guidance = _refresh_guidance(selected[0] if len(selected) == 1 else None)
+    payload: dict[str, Any] = {
+        "ok": True,
+        "name": SLUG,
+        "method": SKILL_INSTALL_METHOD,
+        "automatic": False,
+        "never": list(SKILL_INSTALL_NEVER),
+        "repo": {
+            "path": _repo_checkout_path(),
+            "absolute_path": str(REPO_ROOT),
+            "url": REPO_URL,
+            "steps": _repo_refresh_steps(),
+        },
+        "skills": items,
+        "guidance": guidance,
+        "next": "pull the repo, run python3 bootstrap.py, then use OpenBot local skill "
+        "tools; never copy files into .agents/skills or .claude/skills",
+    }
+    if len(items) == 1:
+        payload["slug"] = items[0]["slug"]
+        payload["skill_version"] = items[0]["version"]
+        payload["source_path"] = items[0]["workspace_relative_path"]
+    lines = [
+        "refresh with OpenBot local skill tools only; never copy files into "
+        ".agents/skills or .claude/skills",
+        f"repo: {payload['repo']['path']} ({REPO_URL})",
+    ]
+    for index, step in enumerate(payload["repo"]["steps"], 1):
+        lines.append(f"  {index}. {step}")
+    for item in items:
+        version = f" (v{item['version']})" if item.get("version") else ""
+        lines.append(f"skill: {item['slug']}{version}")
+        if item.get("workspace_relative_path"):
+            lines.append(f"sourcePath (workspace-relative): {item['workspace_relative_path']}")
+        else:
+            lines.append(
+                "sourcePath: use the folder path inside your agent workspace: "
+                f"{item.get('absolute_path') or item['folder']}"
+            )
+        for index, step in enumerate(item["steps"], 1):
+            lines.append(f"  {index}. {step}")
+    console.emit(args.json, payload, "\n".join(lines))
+    return console.EXIT_OK
+
+
 def cmd_gate(args: Any) -> int:
     try:
         paths.shared_root(args.shared_root)
@@ -875,6 +1022,11 @@ def build_parser() -> console.Parser:
     child.add_argument("slug", nargs="?", help="skill slug to install through OpenBot local skill tools")
     child.add_argument("--json", action="store_true")
     child.set_defaults(func=cmd_install_guide)
+
+    child = sub.add_parser("refresh-guide", help=COMMANDS["refresh-guide"])
+    child.add_argument("slug", nargs="?", help="skill slug to refresh through OpenBot local skill tools")
+    child.add_argument("--json", action="store_true")
+    child.set_defaults(func=cmd_refresh_guide)
 
     child = sub.add_parser("verify", help=COMMANDS["verify"])
     _add_shared_args(child)

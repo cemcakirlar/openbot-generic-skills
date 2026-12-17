@@ -1,7 +1,7 @@
 ---
 name: dokploy-panel-access
 order: 10
-description: "Call the Dokploy panel API with a saved panel address and an API key resolved from the OpenBot vault or environment. Use when the owner asks to inspect or operate a Dokploy panel, to find which panel endpoints and fields are available, or to set up Dokploy API access, without creating database or application resources on its own."
+description: "Call the Dokploy panel API with a saved panel address and an API key resolved from the OpenBot vault or environment. Use when the owner asks to inspect or operate a Dokploy panel, to find which panel endpoints and fields are available, or to set up Dokploy API access, without creating database or application resources on its own. Refresh it from its repository checkout when the owner asks for the latest version."
 ---
 
 # Dokploy panel access
@@ -29,6 +29,35 @@ folder `developer/openbot-generic-skills/skills/dokploy-panel-access`, then
 `openbot.install_local_skill` for other agents. Never copy this folder into
 `.agents/skills/` or `.claude/skills/` by hand; manual copies are unmanaged and
 show "OpenBot did not install this skill...".
+
+## Refreshing this skill
+
+When the owner says `dokploy skill son sürümü al`, `dokploy skillini güncelle`
+or otherwise asks for the latest version of this skill, refresh it from the
+`openbot-generic-skills` checkout inside your own workspace without asking for
+command details:
+
+1. Locate the checkout at `developer/openbot-generic-skills` (workspace-relative).
+   If it is missing, clone `https://github.com/cemcakirlar/openbot-generic-skills`
+   there first.
+2. Run `git status --short`; when the checkout is clean run `git pull --ff-only`.
+   If there are local changes or the pull cannot fast-forward, stop and report
+   what blocks it; never discard uncommitted work or reset the checkout.
+3. From the repository root run `python3 bootstrap.py` to update the shared
+   `openbot_skillkit` on this host.
+4. Run `python3 bootstrap.py refresh-guide dokploy-panel-access --json` and
+   follow it: `openbot.list_local_skills`, then if present
+   `openbot.read_local_skill` for `skillId` and `version`, then
+   `openbot.revise_skill` with `expectedRevision=version` and `sourcePath`
+   `developer/openbot-generic-skills/skills/dokploy-panel-access` (or
+   `openbot.create_skill` with that `sourcePath` if absent). `revise_skill`
+   installs the new revision for this agent only.
+5. Use `openbot.install_local_skill` with `agentId`, `skillId` and the new
+   `revision` only when the owner also asks to update another agent. Report the
+   skill version and new revision; never edit installed copies under
+   `.agents/skills/` or `.claude/skills/` by hand.
+
+## Shared library recovery
 
 If the shared library is missing, unreadable, or has an incompatible
 `SKILLKIT_API`, the command prints `ASK:` (or a JSON payload when `--json` is

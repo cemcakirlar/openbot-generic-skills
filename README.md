@@ -81,6 +81,16 @@ for another agent `openbot.install_local_skill` with `agentId`, `skillId` and
 workspace-relative source path inside the agent workspace, for example
 `developer/openbot-generic-skills/skills/dokploy-panel-access`.
 
+When the owner asks for the latest version of an already installed skill, for
+example `dokploy skill son sürümü al`, pull the checkout
+(`git pull --ff-only` when clean), run `python3 bootstrap.py`, then run
+`python3 bootstrap.py refresh-guide <slug> --json` and publish the new revision
+through `openbot.read_local_skill` and `openbot.revise_skill` with the same
+workspace-relative `sourcePath`. `revise_skill` installs for the current agent
+only; use `openbot.install_local_skill` with `agentId`, `skillId` and the new
+`revision` when another agent is also named. Never discard local changes or
+copy files into `.agents/skills` or `.claude/skills`.
+
 ## Repository entry point
 
 The repository itself behaves like a skill collection using the same shared
@@ -94,6 +104,7 @@ python3 bootstrap.py --shared-root /path/to/Shared
 python3 bootstrap.py status --json   # readiness, setup state and catalog
 python3 bootstrap.py catalog --json  # skills, functions and install order
 python3 bootstrap.py install-guide dokploy-panel-access --json
+python3 bootstrap.py refresh-guide dokploy-panel-access --json
 python3 bootstrap.py verify          # 0 verified, 3 mismatch
 python3 bootstrap.py gate [--status] [--force]
 python3 bootstrap.py uninstall [--dry-run | --yes]

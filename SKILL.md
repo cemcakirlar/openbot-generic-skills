@@ -30,6 +30,7 @@ Run every command from the repository root with `python3 bootstrap.py <command>`
 | `gate [--force] [--status] [--shared-root PATH]` | decision | Deterministic routine gate. Last line is JSON `{"wakeAgent": true|false, "reason": "..."}`. Wakes on missing or stale setup, changed repo files or `--force`; `--status` does not write state. |
 | `catalog [--json]` | query | List skills in this repo with functions and recommended install order. |
 | `install-guide [SLUG] [--json]` | query | Print the exact OpenBot local skill tool steps and workspace-relative `sourcePath` for installing a skill. Never copies files. |
+| `refresh-guide [SLUG] [--json]` | query | Print the pull, bootstrap and OpenBot local skill tool steps to refresh an installed skill from this repo. Never copies files. |
 | `verify [--shared-root PATH] [--json]` | query | Re-read the shared install and repo setup. Exit 0 verified, 3 mismatch. |
 | `uninstall [--dry-run | --yes] [--shared-root PATH] [--json]` | action | Dry run lists this repo skill's managed data folder; `--yes` removes only `<Shared>/openbot-config/skills/openbot-generic-skills/`. The host shared library and installed skill copies stay untouched. |
 | `selftest` | test | Run the offline library tests and every skill's offline selftest. Exit 0 passed, 1 failed. |
@@ -66,6 +67,28 @@ When the owner asks to install a skill:
    `skillId` and `revision`. Never copy files to that agent.
 6. Remove installed skills with `openbot.uninstall_skill`, never by deleting
    folders under `.agents/skills/` or `.claude/skills/`.
+
+## Refreshing an installed skill
+
+When the owner says `dokploy skill son sürümü al`, `dokploy skillini güncelle`
+or otherwise asks for the latest version of a repo skill, refresh it without
+waiting for the full command list:
+
+1. In the checkout at `developer/openbot-generic-skills` inside your own
+   workspace, run `git status --short` and then `git pull --ff-only` when clean.
+   If the checkout is missing, clone the repo there first; if it has local
+   changes or cannot fast-forward, stop and report rather than discarding work.
+2. Run `python3 bootstrap.py` from the repository root to update the shared
+   library and repo state.
+3. Run `python3 bootstrap.py refresh-guide <slug> --json`, then follow it with
+   `openbot.list_local_skills`, `openbot.read_local_skill` and
+   `openbot.revise_skill` using `expectedRevision=version` and the
+   workspace-relative `sourcePath` (or `openbot.create_skill` if the slug is
+   absent).
+4. `revise_skill` installs for this agent only. Use
+   `openbot.install_local_skill` with `agentId`, `skillId` and the new
+   `revision` only when the owner also asks to update another agent. Report the
+   skill version and new revision.
 
 ## Installed skills and the shared library
 

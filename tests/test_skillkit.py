@@ -1005,6 +1005,13 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(updated["status"], "updated")
         self.assertEqual((package / "files.py").read_bytes(), source_file.read_bytes())
 
+    def test_owner_refresh_phrase_is_documented(self) -> None:
+        for relative in ("AGENTS.md", "SKILL.md", "skills/dokploy-panel-access/SKILL.md"):
+            text = (REPO_ROOT / relative).read_text(encoding="utf-8")
+            self.assertIn("dokploy skill son sürümü al", text, relative)
+            self.assertIn("refresh-guide", text, relative)
+            self.assertIn("openbot.revise_skill", text, relative)
+
     def test_repo_entry_point_contract(self) -> None:
         env_vars = self._isolated_env(self.tmp / "home")
         (self.tmp / "home").mkdir()
@@ -1095,6 +1102,7 @@ class InstallTests(unittest.TestCase):
                 "gate",
                 "catalog",
                 "install-guide",
+                "refresh-guide",
                 "verify",
                 "uninstall",
                 "selftest",
@@ -1134,9 +1142,41 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("skill install method: OpenBot local skill tools only", proc.stdout)
         self.assertIn("install-guide dokploy-panel-access", proc.stdout)
+        self.assertIn("refresh-guide dokploy-panel-access", proc.stdout)
         self.assertIn("never copy", proc.stdout)
 
         proc = run("install-guide", "missing-skill", "--json")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["status"], "error")
+
+        proc = run("refresh-guide", "dokploy-panel-access", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        refresh = json.loads(proc.stdout)
+        self.assertEqual(refresh["method"], "openbot-local-skill-tools")
+        self.assertFalse(refresh["automatic"])
+        self.assertEqual(refresh["slug"], "dokploy-panel-access")
+        self.assertEqual(refresh["skill_version"], refresh["skills"][0]["version"])
+        self.assertEqual(refresh["source_path"], refresh["skills"][0]["workspace_relative_path"])
+        self.assertEqual(refresh["repo"]["url"], "https://github.com/cemcakirlar/openbot-generic-skills")
+        self.assertTrue(any("git pull --ff-only" in step for step in refresh["repo"]["steps"]))
+        self.assertTrue(any("python3 bootstrap.py" in step for step in refresh["repo"]["steps"]))
+        self.assertTrue(any("openbot.list_local_skills" in step for step in refresh["skills"][0]["steps"]))
+        self.assertTrue(any("openbot.create_skill" in step for step in refresh["skills"][0]["steps"]))
+        self.assertTrue(any("openbot.revise_skill" in step for step in refresh["skills"][0]["steps"]))
+        self.assertTrue(any("openbot.install_local_skill" in step for step in refresh["skills"][0]["steps"]))
+        self.assertTrue(
+            any("without discarding local changes" in step for step in refresh["repo"]["steps"])
+        )
+        self.assertTrue(any(".agents/skills" in item for item in refresh["never"]))
+        self.assertIn("never copy", refresh["next"])
+
+        proc = run("refresh-guide", "dokploy-panel-access")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("git pull --ff-only", proc.stdout)
+        self.assertIn("openbot.revise_skill", proc.stdout)
+        self.assertIn("never copy", proc.stdout)
+
+        proc = run("refresh-guide", "missing-skill", "--json")
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertEqual(json.loads(proc.stdout)["status"], "error")
 
