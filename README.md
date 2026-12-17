@@ -11,6 +11,7 @@ openbot-generic-skills/
 ├── AGENTS.md                        # repository entry point: run bootstrap after pull
 ├── bootstrap.py                     # install/status the shared library on a host
 ├── pyrefly.toml                     # Pyrefly navigation only (diagnostics off)
+├── pyrightconfig.json               # Pylance/Pyright type checking off
 ├── .github/workflows/ci.yml
 ├── lib/openbot_skillkit/            # shared library, concept per module
 │   ├── paths.py                     # shared config tree and skill folders
