@@ -66,5 +66,5 @@ python3 skills/dokploy-panel-access/scripts/skill.py selftest
   script, test or workflow edits, then check the result.
 - New skills follow the common command contract in `README.md` and include
   `scripts/skillkit_bootstrap.py` so installed copies can find the shared
-  library. Add each skill's `scripts` folder to `pyrefly.toml` `search-path` so
-  editor diagnostics resolve its sibling imports.
+  library. Pyrefly diagnostics are disabled repository-wide by `pyrefly.toml`,
+  so no per-skill search-path entries are needed.
