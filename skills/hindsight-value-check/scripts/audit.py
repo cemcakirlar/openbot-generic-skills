@@ -16,6 +16,7 @@ import re
 from pathlib import Path
 
 from openbot_skillkit import files, sqlite_ro
+from openbot_skillkit.integrations import openbot as openbot_api
 from openbot_skillkit.integrations.hindsight import Api
 
 
@@ -41,20 +42,18 @@ def parse_utc(value: str | None) -> dt.datetime | None:
 
 def agent_names_and_sessions(openbot_db: str) -> tuple[dict[str, str], dict[str, str]]:
     conn = sqlite_ro.connect_ro(openbot_db)
-    names: dict[str, str] = {}
-    for agent_id, payload in conn.execute("select agent_id, agent_json from projection_agents"):
-        try:
-            names[agent_id] = json.loads(payload).get("name") or agent_id
-        except Exception:
-            names[agent_id] = agent_id
-    sessions: dict[str, str] = {}
-    for external_id, thread_id in conn.execute(
-        "select external_session_id, thread_id from projection_provider_sessions"
-    ):
-        m = re.match(r"openbot-thread-(agent-[0-9a-f-]{36})", thread_id or "")
-        if m and external_id:
-            sessions[external_id] = names.get(m.group(1), m.group(1))
-    conn.close()
+    try:
+        db_agents = openbot_api.read_db_agents_from_conn(conn)
+        names = {agent_id: str(doc.get("name") or agent_id) for agent_id, doc in db_agents.items()}
+        sessions: dict[str, str] = {}
+        for external_id, thread_id in conn.execute(
+            "select external_session_id, thread_id from projection_provider_sessions"
+        ):
+            m = re.match(r"openbot-thread-(agent-[0-9a-f-]{36})", thread_id or "")
+            if m and external_id:
+                sessions[external_id] = names.get(m.group(1), m.group(1))
+    finally:
+        conn.close()
     return names, sessions
 
 

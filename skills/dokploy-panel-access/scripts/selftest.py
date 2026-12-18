@@ -684,7 +684,7 @@ class SkillSelftest(unittest.TestCase):
         self.assertTrue(any("bootstrap.py --shared-root" in item for item in options))
         self.assertTrue(
             any(
-                "git clone https://git.example.test/team/openbot-generic-skills.git developer/openbot-generic-skills"
+                "git clone -- https://git.example.test/team/openbot-generic-skills.git developer/openbot-generic-skills"
                 in item
                 for item in options
             )
@@ -703,7 +703,7 @@ class SkillSelftest(unittest.TestCase):
         self.assertIn("bootstrap.py --shared-root", proc.stdout)
         self.assertIn(str(shared.resolve()), proc.stdout)
         self.assertIn(
-            "git clone https://git.example.test/team/openbot-generic-skills.git developer/openbot-generic-skills",
+            "git clone -- https://git.example.test/team/openbot-generic-skills.git developer/openbot-generic-skills",
             proc.stdout,
         )
         self.assertIn("no automatic repair was attempted", proc.stdout)

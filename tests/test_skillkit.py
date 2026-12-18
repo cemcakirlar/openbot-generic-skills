@@ -37,15 +37,18 @@ from openbot_skillkit import (  # noqa: E402
     env,
     files,
     gates,
+    git_ops,
     install as install_mod,
     net,
     paths,
     scratch,
+    security,
     setup as setup_mod,
     sqlite_ro,
     uninstall as uninstall_mod,
 )
-from openbot_skillkit.integrations.dokploy import Api, valid_endpoint  # noqa: E402
+from openbot_skillkit.integrations import openbot as openbot_api  # noqa: E402
+from openbot_skillkit.integrations.dokploy import Api, api_from_config, valid_endpoint  # noqa: E402
 
 
 @contextlib.contextmanager
@@ -1416,9 +1419,9 @@ class InstallTests(unittest.TestCase):
         self.assertIn("| 1 | dokploy-panel-access | 2.0.0 | installed, behind/differs from repo (refresh to update)", proc.stdout)
         self.assertIn("| 2 | dokploy-openbot-setup | 1.0.0 | not installed |", proc.stdout)
         self.assertIn("| 3 | hindsight-setup | 1.0.0 | not installed |", proc.stdout)
-        self.assertIn("| 4 | hindsight-memory | 1.1.0 | not installed |", proc.stdout)
+        self.assertIn("| 4 | hindsight-memory | 1.1.1 | not installed |", proc.stdout)
         self.assertIn("| 5 | hindsight-value-check | 1.0.0 | not installed |", proc.stdout)
-        self.assertIn("| 6 | fleet-sync | 2.1.0 | not installed |", proc.stdout)
+        self.assertIn("| 6 | fleet-sync | 2.2.0 | not installed |", proc.stdout)
         self.assertIn("other installed skills outside this repo:", proc.stdout)
         self.assertIn("| some-other-skill | 1 |", proc.stdout)
         self.assertNotIn("dokploy-panel-access, hindsight", proc.stdout)
@@ -1456,9 +1459,9 @@ class InstallTests(unittest.TestCase):
         self.assertIn("| 1 | dokploy-panel-access | 2.0.0 |", proc.stdout)
         self.assertIn("| 2 | dokploy-openbot-setup | 1.0.0 |", proc.stdout)
         self.assertIn("| 3 | hindsight-setup | 1.0.0 |", proc.stdout)
-        self.assertIn("| 4 | hindsight-memory | 1.1.0 |", proc.stdout)
+        self.assertIn("| 4 | hindsight-memory | 1.1.1 |", proc.stdout)
         self.assertIn("| 5 | hindsight-value-check | 1.0.0 |", proc.stdout)
-        self.assertIn("| 6 | fleet-sync | 2.1.0 |", proc.stdout)
+        self.assertIn("| 6 | fleet-sync | 2.2.0 |", proc.stdout)
         self.assertIn("install-guide <slug>", proc.stdout)
         self.assertIn("refresh-guide <slug>", proc.stdout)
         self.assertIn("repo url:", proc.stdout)
@@ -1924,6 +1927,217 @@ class DirectivesTests(unittest.TestCase):
         self.assertEqual(found[0]["order"], 30)
         self.assertEqual(found[0]["version"], "2")
         self.assertEqual(len(found[0]["templates"]), 1)
+
+    def test_list_fragment_files_uses_alphabetical_order(self) -> None:
+        folder = self.tmp / "alpha-order"
+        folder.mkdir()
+        for name in ("2-after-ten.md", "10-ten.md", "02-early.md"):
+            (folder / name).write_text(f"# {name}\n", encoding="utf-8")
+        ordered = [p.name for p in directives.list_fragment_files(folder)]
+        self.assertEqual(ordered, ["02-early.md", "10-ten.md", "2-after-ten.md"])
+
+
+class SkillkitBootstrapDriftTests(unittest.TestCase):
+    def test_skillkit_bootstrap_copies_are_identical(self) -> None:
+        copies = sorted((REPO_ROOT / "skills").glob("*/scripts/skillkit_bootstrap.py"))
+        self.assertGreaterEqual(len(copies), 1)
+        digests = {
+            str(path.relative_to(REPO_ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in copies
+        }
+        self.assertEqual(len(set(digests.values())), 1, msg=f"drifted bootstrap copies: {digests}")
+
+
+class SecurityTests(unittest.TestCase):
+    def test_secret_detection_and_redaction(self) -> None:
+        fake_token = "gh" + "p_" + "A" * 24
+        self.assertTrue(security.secret_matches(f"token={fake_token}"))
+        self.assertEqual(security.secret_matches("plain harmless line"), [])
+        self.assertEqual(
+            security.redact_line(f"+api_key={fake_token}"),
+            "+[REDACTED: possible credential]",
+        )
+        pem_begin = "-----BEGIN " + "PKCS8 PRIVATE KEY-----"
+        pem_end = "-----END " + "PKCS8 PRIVATE KEY-----"
+        self.assertTrue(security.secret_matches(pem_begin))
+        self.assertEqual(security.redact_line(pem_begin), "[REDACTED: possible credential]")
+        redacted = security.redact_lines(
+            [
+                " keep this",
+                f"+{pem_begin}",
+                "+body-line-hidden",
+                f"+{pem_end}",
+                " after",
+            ]
+        )
+        self.assertEqual(
+            redacted,
+            [
+                " keep this",
+                "+[REDACTED: possible credential]",
+                "+[REDACTED: possible credential]",
+                "+[REDACTED: possible credential]",
+                " after",
+            ],
+        )
+
+
+class GitOpsTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="skillkit-gitops-")
+        self.repo = pathlib.Path(self._tmp.name) / "repo"
+        self.repo.mkdir()
+        self._git("init")
+        (self.repo / "a.txt").write_text("one\n", encoding="utf-8")
+        (self.repo / "b.txt").write_text("two\n", encoding="utf-8")
+        self._git("add", "a.txt", "b.txt")
+        self._git(
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.test",
+            "commit",
+            "-m",
+            "init",
+        )
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _git(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", "-C", str(self.repo), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+
+    def test_pull_refuses_dirty_tree(self) -> None:
+        (self.repo / "a.txt").write_text("dirty\n", encoding="utf-8")
+        with self.assertRaises(git_ops.GitError):
+            git_ops.git_pull_ff(self.repo)
+
+    def test_staged_index_check_and_scoped_commit(self) -> None:
+        (self.repo / "b.txt").write_text("two-changed\n", encoding="utf-8")
+        self._git("add", "b.txt")
+        with self.assertRaises(git_ops.GitError):
+            git_ops.check_clean_staged_index(self.repo, ["a.txt"])
+        self._git("reset", "HEAD", "b.txt")
+        (self.repo / "a.txt").write_text("one-changed\n", encoding="utf-8")
+        result = git_ops.git_commit_paths(
+            self.repo,
+            ["a.txt"],
+            "update a",
+            git_name="Test",
+            git_email="test@example.test",
+        )
+        self.assertTrue(result)
+        changed = self._git("show", "--name-only", "--pretty=format:", "HEAD").stdout.splitlines()
+        self.assertEqual(changed, ["a.txt"])
+
+    def test_check_clean_staged_index_handles_non_ascii_paths(self) -> None:
+        target = self.repo / "notlar-çğş.md"
+        target.write_text("merhaba\n", encoding="utf-8")
+        self._git("add", "notlar-çğş.md")
+        git_ops.check_clean_staged_index(self.repo, ["notlar-çğş.md"])
+        with self.assertRaises(git_ops.GitError):
+            git_ops.check_clean_staged_index(self.repo, ["other.md"])
+
+
+class SharedHelpersTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="skillkit-shared-")
+        self.tmp = pathlib.Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_slugify_and_host_probes(self) -> None:
+        self.assertEqual(paths.slugify("Türkçe Başlık 1"), "turkce-baslik-1")
+        long_value = "a" * 80
+        self.assertEqual(len(paths.slugify(long_value)), 63)
+        self.assertEqual(len(paths.slugify(long_value, max_len=None)), 80)
+        self.assertIn(paths.default_os_name(), ("linux", "macos", "windows"))
+        self.assertTrue(paths.detect_runtime())
+        shared = self.tmp / "OpenBot" / "Shared"
+        agents = self.tmp / "OpenBot" / "Agents"
+        shared.mkdir(parents=True)
+        agents.mkdir(parents=True)
+        self.assertEqual(pathlib.Path(paths.probe_agents_root(shared)).resolve(), agents.resolve())
+
+    def test_console_shared_args_and_ask(self) -> None:
+        import argparse
+
+        parser = argparse.ArgumentParser()
+        console.add_shared_args(parser)
+        parsed = parser.parse_args(["--shared-root", str(self.tmp), "--json"])
+        self.assertEqual(parsed.shared_root, str(self.tmp))
+        self.assertTrue(parsed.json)
+        code, out = capture_stdout(console.emit_shared_root_ask, True, "setup", paths.PathError("missing"))
+        self.assertEqual(code, console.EXIT_NEEDS_INPUT)
+        payload = json.loads(out)
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["status"], "shared_root_needed")
+        self.assertIn("ask", payload)
+
+    def test_dokploy_api_from_config(self) -> None:
+        cfg = {"panel_url": "http://127.0.0.1:3000", "api_key_env": "FAKE_DOKPLOY_KEY"}
+        with mock.patch.dict(os.environ, {"FAKE_DOKPLOY_KEY": "fake-key-for-test"}, clear=False):
+            api, source = api_from_config(cfg, timeout=15)
+        self.assertIsInstance(api, Api)
+        self.assertEqual(api.timeout, 15)
+        self.assertTrue(source)
+
+
+class OpenBotIntegrationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="skillkit-openbot-")
+        self.tmp = pathlib.Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_loopback_validation_and_instruction_file(self) -> None:
+        self.assertTrue(openbot_api.is_loopback_host("127.0.0.1"))
+        self.assertTrue(openbot_api.is_loopback_host("localhost"))
+        self.assertFalse(openbot_api.is_loopback_host("example.test"))
+        openbot_api.validate_profile_fields(title="Lead", description="Helper")
+        with self.assertRaises(openbot_api.OpenBotError):
+            openbot_api.validate_profile_fields(title="x" * (openbot_api.MAX_TITLE_CHARS + 1))
+        ws = self.tmp / "ws"
+        ws.mkdir()
+        self.assertEqual(openbot_api.resolve_instruction_file(ws), ws / "AGENTS.md")
+        (ws / "CLAUDE.md").write_text("# Claude\n", encoding="utf-8")
+        self.assertEqual(openbot_api.resolve_instruction_file(ws), ws / "CLAUDE.md")
+        agents_root = self.tmp / "agents"
+        agents_root.mkdir()
+        outside = self.tmp / "outside-ws"
+        outside.mkdir()
+        with self.assertRaises(openbot_api.OpenBotError):
+            openbot_api.resolve_workspace(agents_root, "agent-1", {"workspacePath": str(outside)})
+
+    def test_readiness_marks_listener_inactive_on_openbot_error(self) -> None:
+        cfg = self.tmp / "openbot-cfg-bad"
+        auto = cfg / "automation"
+        auto.mkdir(parents=True)
+        (auto / "url").write_text("https://example.test:4321/\n", encoding="utf-8")
+        (auto / "token").write_text("fake-local-token\n", encoding="utf-8")
+        status = openbot_api.check_local_scripts_readiness(cfg, environ={})
+        self.assertFalse(status["listener_active"])
+        self.assertFalse(status["reachable"])
+
+    def test_read_automation_connection(self) -> None:
+        cfg = self.tmp / "openbot-cfg"
+        auto = cfg / "automation"
+        auto.mkdir(parents=True)
+        (auto / "url").write_text("http://127.0.0.1:4321/\n", encoding="utf-8")
+        (auto / "token").write_text("fake-local-token\n", encoding="utf-8")
+        conn = openbot_api.read_automation_connection(cfg, environ={})
+        self.assertEqual(conn, ("http://127.0.0.1:4321", "fake-local-token"))
+        (auto / "url").write_text("https://example.test:4321/\n", encoding="utf-8")
+        with self.assertRaises(openbot_api.OpenBotError):
+            openbot_api.read_automation_connection(cfg, environ={})
 
 
 if __name__ == "__main__":

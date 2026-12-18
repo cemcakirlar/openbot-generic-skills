@@ -50,16 +50,28 @@ from openbot_skillkit import (  # noqa: E402
     console,
     files,
     gates,
+    git_ops,
     net,
     paths,
+    security,
     setup as setup_mod,
     uninstall as uninstall_mod,
 )
+from openbot_skillkit.integrations import openbot as openbot_api  # noqa: E402
 
 import fleet_ops as ops  # noqa: E402
 
+_OP_ERRORS = (ops.FleetError, openbot_api.OpenBotError, git_ops.GitError)
+
+
+def _exit_code(exc: Exception) -> int:
+    if isinstance(exc, ops.FleetError):
+        return exc.exit_code
+    return console.EXIT_ERROR
+
+
 SLUG = "fleet-sync"
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 SUMMARY = (
     "Sync OpenBot host registration, 3-tier composed AGENTS.md directives, "
     "skill-injected directives, and agent profile metadata (title, description) "
@@ -154,9 +166,9 @@ def _resolve_context(
             f"fleet repository at {repo_dir} is invalid or missing hosts/",
             console.EXIT_NEEDS_INPUT,
         )
-    agents_root = pathlib.Path(str(cfg.get("agents_root") or ops.probe_agents_root(shared_root))).expanduser()
+    agents_root = pathlib.Path(str(cfg.get("agents_root") or paths.probe_agents_root(shared_root))).expanduser()
     openbot_config = pathlib.Path(
-        str(cfg.get("openbot_config") or ops.probe_openbot_config())
+        str(cfg.get("openbot_config") or paths.probe_openbot_config())
     ).expanduser()
     return repo_dir, host, agents_root, openbot_config
 
@@ -177,7 +189,7 @@ def _compute_drift(
     target_agent: str | None = None,
 ) -> dict[str, Any]:
     host_doc, fleet_agents = ops.load_fleet_host(repo_dir, host)
-    live_agents, conn, warnings = ops.load_live_agents(
+    live_agents, conn, warnings = openbot_api.load_live_agents(
         agents_root=agents_root, openbot_config=openbot_config
     )
     fleet_text, host_directives = ops.read_fleet_directives(repo_dir, host)
@@ -289,7 +301,7 @@ def _unified_diff(old_text: str, new_text: str, label: str) -> list[str]:
             n=2,
         )
     )
-    return ops.redact_lines(raw)
+    return security.redact_lines(raw)
 
 
 def _format_apply_lines(
@@ -312,7 +324,7 @@ def _format_apply_lines(
         if "title" in detail:
             t = detail["title"]
             lines.append(
-                f"      title: {ops.redact_line(str(t['old']))!r} -> {ops.redact_line(str(t['new']))!r}"
+                f"      title: {security.redact_line(str(t['old']))!r} -> {security.redact_line(str(t['new']))!r}"
             )
         if "description" in detail:
             d = detail["description"]
@@ -357,14 +369,14 @@ def _write_live_instructions(
     text: str,
 ) -> str:
     if live.get("api_accessible") and conn is not None:
-        written_name = ops.api_set_instructions(
+        written_name = openbot_api.api_set_instructions(
             conn, str(live["id"]), text, expected=live.get("instructions_text")
         )
         return f"{written_name}(api)"
     ws = pathlib.Path(live["workspace"])
     if not ws.is_dir():
         raise ops.FleetError(f"workspace {ws} missing and Local scripts off")
-    target_file = ops.resolve_instruction_file(ws)
+    target_file = openbot_api.resolve_instruction_file(ws)
     _write_instruction_file_preserving_mode(target_file, text)
     return f"{target_file.name}(file)"
 
@@ -395,7 +407,7 @@ def _remove_fleet_host_dir(
     ops.run_fleet_check(repo_dir)
     commit_result = None
     if commit:
-        commit_result = ops.git_commit_paths(
+        commit_result = git_ops.git_commit_paths(
             repo_dir,
             [f"hosts/{host}"],
             commit_message,
@@ -429,9 +441,9 @@ def cmd_setup(args: argparse.Namespace) -> int:
     setup_defaults = dict(DEFAULTS)
     if probed_repo := ops.probe_fleet_repo(script_path=HERE):
         setup_defaults["fleet_repo_path"] = probed_repo
-    if probed_agents := ops.probe_agents_root(args.shared_root):
+    if probed_agents := paths.probe_agents_root(args.shared_root):
         setup_defaults["agents_root"] = probed_agents
-    if probed_config := ops.probe_openbot_config():
+    if probed_config := paths.probe_openbot_config():
         setup_defaults["openbot_config"] = probed_config
     effective_cfg_dir = args.openbot_config or setup_defaults.get("openbot_config") or None
     probed_host, host_source = paths.detect_server_name(
@@ -484,7 +496,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
                     "(or --allow-partial-local-scripts to continue without openbot.db)."
                 ),
             }
-        ls_check = ops.check_local_scripts_readiness(openbot_cfg_dir)
+        ls_check = openbot_api.check_local_scripts_readiness(openbot_cfg_dir)
         if not ls_check["listener_active"] or not ls_check["reachable"]:
             if not args.allow_partial_local_scripts:
                 return {
@@ -524,7 +536,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
             }
         try:
             host_doc, fleet_agents = ops.load_fleet_host(repo_dir, str(cfg["host"]))
-        except ops.FleetError as exc:
+        except _OP_ERRORS as exc:
             return {"ready": False, "status": "fleet_repo_invalid", "ask": str(exc)}
         return {
             "ready": True,
@@ -572,9 +584,9 @@ def cmd_status(args: argparse.Namespace) -> int:
     try:
         repo_dir, host, agents_root, openbot_config = _resolve_context(cfg, args.shared_root)
         report = _compute_drift(repo_dir, host, agents_root, openbot_config)
-    except ops.FleetError as exc:
+    except _OP_ERRORS as exc:
         console.emit(args.json, {"ok": False, "status": "error", "error": str(exc)}, f"error: {exc}")
-        return exc.exit_code
+        return _exit_code(exc)
 
     payload = {
         "ok": True,
@@ -613,7 +625,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
     try:
         repo_dir, host, agents_root, openbot_config = _resolve_context(cfg, args.shared_root)
         report = _compute_drift(repo_dir, host, agents_root, openbot_config)
-    except ops.FleetError as exc:
+    except _OP_ERRORS as exc:
         console.emit(
             args.json,
             {"ok": False, "status": "not_verified", "error": str(exc)},
@@ -667,7 +679,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
     try:
         repo_dir, host, agents_root, openbot_config = _resolve_context(cfg, args.shared_root)
         report = _compute_drift(repo_dir, host, agents_root, openbot_config)
-    except ops.FleetError as exc:
+    except _OP_ERRORS as exc:
         gates.run_gate(
             SLUG,
             "sync",
@@ -715,18 +727,18 @@ def cmd_register(args: argparse.Namespace) -> int:
         repo_dir, cfg_host, agents_root, openbot_config = _resolve_context(cfg, args.shared_root)
         host = ops.require_host_slug((args.host or cfg_host).strip())
         if args.pull and not args.dry_run:
-            ops.git_pull_ff(repo_dir)
+            git_ops.git_pull_ff(repo_dir)
         existing_host_doc, existing_agents = ops.load_fleet_host(repo_dir, host)
         if existing_host_doc is not None and not args.force:
             raise ops.FleetError(
                 f"host {host} is already registered in {repo_dir}; pass --force to update"
             )
-        live_agents, _, warnings = ops.load_live_agents(
+        live_agents, _, warnings = openbot_api.load_live_agents(
             agents_root=agents_root, openbot_config=openbot_config
         )
-    except ops.FleetError as exc:
+    except _OP_ERRORS as exc:
         console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
-        return exc.exit_code
+        return _exit_code(exc)
 
     db_live = [agent for agent in live_agents if agent.get("db_present")]
     for agent in live_agents:
@@ -736,8 +748,8 @@ def cmd_register(args: argparse.Namespace) -> int:
     host_doc: dict[str, Any] = {
         "schema": 1,
         "host": host,
-        "os": args.os or ops.default_os_name(),
-        "runtime": args.runtime or ops.detect_runtime(),
+        "os": args.os or paths.default_os_name(),
+        "runtime": args.runtime or paths.detect_runtime(),
         "agents_root": str(agents_root),
         "openbot_config": str(openbot_config),
     }
@@ -746,7 +758,7 @@ def cmd_register(args: argparse.Namespace) -> int:
         or (str(existing_host_doc.get("dokploy_app") or "").strip() if existing_host_doc else "")
     )
     if dokploy_app:
-        if ops.secret_matches(dokploy_app):
+        if security.secret_matches(dokploy_app):
             msg = "refusing to register secret-like content in dokploy_app"
             console.emit(args.json, {"ok": False, "error": msg}, f"error: {msg}")
             return console.EXIT_ERROR
@@ -754,9 +766,9 @@ def cmd_register(args: argparse.Namespace) -> int:
 
     try:
         fleet_text, host_dir_text = ops.read_fleet_directives(repo_dir, host)
-    except ops.FleetError as exc:
+    except _OP_ERRORS as exc:
         console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
-        return exc.exit_code
+        return _exit_code(exc)
 
     existing_by_slug = {entry["slug"]: entry for entry in existing_agents}
     hosts_root = repo_dir / "hosts"
@@ -770,13 +782,13 @@ def cmd_register(args: argparse.Namespace) -> int:
         if not desc:
             warnings.append(f"{agent['name']} ({agent['id']}): empty description; using placeholder for schema validity")
             desc = f"Agent {agent['name']} on {host}."
-        if len(desc) > ops.MAX_DESCRIPTION_CHARS:
+        if len(desc) > openbot_api.MAX_DESCRIPTION_CHARS:
             warnings.append(
-                f"{agent['name']} ({agent['id']}): description exceeds {ops.MAX_DESCRIPTION_CHARS} chars; truncated"
+                f"{agent['name']} ({agent['id']}): description exceeds {openbot_api.MAX_DESCRIPTION_CHARS} chars; truncated"
             )
-            desc = desc[: ops.MAX_DESCRIPTION_CHARS]
-        name = str(agent["name"]).strip()[: ops.MAX_NAME_CHARS] or str(agent["id"])[: ops.MAX_NAME_CHARS]
-        title = str(agent["title"] or "").strip()[: ops.MAX_TITLE_CHARS]
+            desc = desc[: openbot_api.MAX_DESCRIPTION_CHARS]
+        name = str(agent["name"]).strip()[: openbot_api.MAX_NAME_CHARS] or str(agent["id"])[: openbot_api.MAX_NAME_CHARS]
+        title = str(agent["title"] or "").strip()[: openbot_api.MAX_TITLE_CHARS]
 
         slug = slug_map[agent["id"]]
         raw_md = agent.get("instructions_text") or ""
@@ -797,13 +809,13 @@ def cmd_register(args: argparse.Namespace) -> int:
             else:
                 directive_target = host_dir / "agents" / slug / "directives" / "00-role.md"
 
-        if any(ops.secret_matches(val) for val in (agent_text, desc, name, title)):
+        if any(security.secret_matches(val) for val in (agent_text, desc, name, title)):
             secret_findings.append(f"{slug}@{host}")
 
         rendered_len = len(ops.compose_agents_md(fleet_text, host_dir_text, agent_text, mode=mode))
-        if rendered_len > ops.MAX_AGENTS_MD_CHARS:
+        if rendered_len > openbot_api.MAX_AGENTS_MD_CHARS:
             limit_errors.append(
-                f"{slug}@{host} ({rendered_len} > {ops.MAX_AGENTS_MD_CHARS} chars)"
+                f"{slug}@{host} ({rendered_len} > {openbot_api.MAX_AGENTS_MD_CHARS} chars)"
             )
 
         profile_doc = {
@@ -892,23 +904,23 @@ def cmd_register(args: argparse.Namespace) -> int:
                     files.remove_tree(stale_dir)
         try:
             ops.run_fleet_check(repo_dir)
-        except ops.FleetError as exc:
+        except _OP_ERRORS as exc:
             console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
-            return exc.exit_code
+            return _exit_code(exc)
 
     commit_result = None
     if args.commit and not args.dry_run:
         try:
-            commit_result = ops.git_commit_paths(
+            commit_result = git_ops.git_commit_paths(
                 repo_dir,
                 [f"hosts/{host}"],
                 f"fleet: register {host}",
                 git_name=args.git_name,
                 git_email=args.git_email,
             )
-        except ops.FleetError as exc:
+        except _OP_ERRORS as exc:
             console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
-            return exc.exit_code
+            return _exit_code(exc)
 
     next_step = "run: python3 scripts/skill.py apply (to push composed AGENTS.md to live agents)"
     payload = {
@@ -959,9 +971,9 @@ def cmd_unregister(args: argparse.Namespace) -> int:
             git_email=args.git_email,
             commit_message=f"fleet: unregister {host}",
         )
-    except ops.FleetError as exc:
+    except _OP_ERRORS as exc:
         console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
-        return exc.exit_code
+        return _exit_code(exc)
 
     payload = {
         "ok": True,
@@ -994,13 +1006,13 @@ def cmd_apply(args: argparse.Namespace) -> int:
     try:
         repo_dir, host, agents_root, openbot_config = _resolve_context(cfg, args.shared_root)
         if args.pull and not args.dry_run:
-            ops.git_pull_ff(repo_dir)
+            git_ops.git_pull_ff(repo_dir)
         report = _compute_drift(
             repo_dir, host, agents_root, openbot_config, target_agent=args.agent or None
         )
-    except ops.FleetError as exc:
+    except _OP_ERRORS as exc:
         console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
-        return exc.exit_code
+        return _exit_code(exc)
 
     if not report["registered"]:
         msg = f"host {host} is not registered in openbot-fleet; run register first"
@@ -1053,10 +1065,10 @@ def cmd_apply(args: argparse.Namespace) -> int:
 
         # Pre-flight validation before any write for this agent
         pre_errors: list[str] = []
-        if "AGENTS.md" in changes and len(item["expected_agents_md"]) > ops.MAX_AGENTS_MD_CHARS:
+        if "AGENTS.md" in changes and len(item["expected_agents_md"]) > openbot_api.MAX_AGENTS_MD_CHARS:
             pre_errors.append(
                 f"{item['id']}: rendered AGENTS.md is {len(item['expected_agents_md'])} chars "
-                f"(exceeds OpenBot limit {ops.MAX_AGENTS_MD_CHARS})"
+                f"(exceeds OpenBot limit {openbot_api.MAX_AGENTS_MD_CHARS})"
             )
         if "title" in changes or "description" in changes:
             if not (item["api_accessible"] and conn is not None):
@@ -1065,11 +1077,11 @@ def cmd_apply(args: argparse.Namespace) -> int:
                 )
             else:
                 try:
-                    ops.validate_profile_fields(
+                    openbot_api.validate_profile_fields(
                         title=str(profile.get("title") or "").strip() if "title" in changes else None,
                         description=str(profile.get("description") or "").strip() if "description" in changes else None,
                     )
-                except ops.FleetError as exc:
+                except openbot_api.OpenBotError as exc:
                     pre_errors.append(f"{item['id']}: {exc}")
 
         if pre_errors:
@@ -1090,21 +1102,21 @@ def cmd_apply(args: argparse.Namespace) -> int:
         if "AGENTS.md" in changes:
             try:
                 applied.append(_write_live_instructions(live, conn, item["expected_agents_md"]))
-            except (net.NetError, OSError, ops.FleetError) as exc:
+            except (net.NetError, OSError, *_OP_ERRORS) as exc:
                 item_errors += 1
                 errors += 1
                 warnings.append(f"{item['id']}: failed to update instructions ({exc})")
 
         if "title" in changes or "description" in changes:
             try:
-                ops.api_update_profile(
+                openbot_api.api_update_profile(
                     conn,  # type: ignore[arg-type]
                     live["id"],
                     title=str(profile.get("title") or "").strip() if "title" in changes else None,
                     description=str(profile.get("description") or "").strip() if "description" in changes else None,
                 )
                 applied.extend([c for c in ("title", "description") if c in changes])
-            except (net.NetError, ops.FleetError) as exc:
+            except (net.NetError, *_OP_ERRORS) as exc:
                 item_errors += 1
                 errors += 1
                 warnings.append(f"{item['id']}: failed to update profile via API ({exc})")
@@ -1152,12 +1164,12 @@ def cmd_sync_skills(args: argparse.Namespace) -> int:
         host_doc, fleet_agents = ops.load_fleet_host(repo_dir, host)
         if host_doc is None:
             raise ops.FleetError(f"host {host} is not registered in openbot-fleet; run register first")
-        live_agents, _, warnings = ops.load_live_agents(
+        live_agents, _, warnings = openbot_api.load_live_agents(
             agents_root=agents_root, openbot_config=openbot_config
         )
-    except ops.FleetError as exc:
+    except _OP_ERRORS as exc:
         console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
-        return exc.exit_code
+        return _exit_code(exc)
 
     matched_entries = [
         entry
@@ -1189,7 +1201,7 @@ def cmd_sync_skills(args: argparse.Namespace) -> int:
                 agent_directives_dir=entry["directives_dir"],
                 prune=bool(args.prune),
             )
-        except ops.FleetError as exc:
+        except _OP_ERRORS as exc:
             errors += 1
             warnings.append(str(exc))
             continue
@@ -1206,23 +1218,23 @@ def cmd_sync_skills(args: argparse.Namespace) -> int:
                 files.atomic_write_text(target, str(item["content"]), private=False)
         try:
             ops.run_fleet_check(repo_dir)
-        except ops.FleetError as exc:
+        except _OP_ERRORS as exc:
             console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
-            return exc.exit_code
+            return _exit_code(exc)
 
     commit_result = None
     if args.commit and not args.dry_run and mutating_actions:
         try:
-            commit_result = ops.git_commit_paths(
+            commit_result = git_ops.git_commit_paths(
                 repo_dir,
                 [f"hosts/{host}"],
                 f"fleet: sync skill directives for {args.agent or host}",
                 git_name=args.git_name,
                 git_email=args.git_email,
             )
-        except ops.FleetError as exc:
+        except _OP_ERRORS as exc:
             console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
-            return exc.exit_code
+            return _exit_code(exc)
 
     action_label = {
         "create": "would_create" if args.dry_run else "created",
@@ -1283,12 +1295,12 @@ def cmd_capture(args: argparse.Namespace) -> int:
         if host_doc is None:
             raise ops.FleetError(f"host {host} is not registered in openbot-fleet; run register first")
         fleet_text, host_directives = ops.read_fleet_directives(repo_dir, host)
-        live_agents, _, warnings = ops.load_live_agents(
+        live_agents, _, warnings = openbot_api.load_live_agents(
             agents_root=agents_root, openbot_config=openbot_config
         )
-    except ops.FleetError as exc:
+    except _OP_ERRORS as exc:
         console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
-        return exc.exit_code
+        return _exit_code(exc)
 
     matched_entries = [
         entry
@@ -1331,11 +1343,11 @@ def cmd_capture(args: argparse.Namespace) -> int:
             errors += 1
             warnings.append(f"{slug}@{host}: live description is empty; skipped")
             continue
-        if len(desc) > ops.MAX_DESCRIPTION_CHARS:
+        if len(desc) > openbot_api.MAX_DESCRIPTION_CHARS:
             warnings.append(
-                f"{slug}@{host}: live description exceeds {ops.MAX_DESCRIPTION_CHARS} chars; truncated"
+                f"{slug}@{host}: live description exceeds {openbot_api.MAX_DESCRIPTION_CHARS} chars; truncated"
             )
-            desc = desc[: ops.MAX_DESCRIPTION_CHARS]
+            desc = desc[: openbot_api.MAX_DESCRIPTION_CHARS]
 
         existing_mode = str(profile.get("agents_md_mode") or "composed")
         mode, upper, agent_body = ops.split_agents_md(raw_md)
@@ -1370,8 +1382,8 @@ def cmd_capture(args: argparse.Namespace) -> int:
             else (entry["directives_dir"] / "00-role.md")
         )
 
-        name = str(live["name"]).strip()[: ops.MAX_NAME_CHARS] or str(live["id"])[: ops.MAX_NAME_CHARS]
-        title = str(live["title"] or "").strip()[: ops.MAX_TITLE_CHARS]
+        name = str(live["name"]).strip()[: openbot_api.MAX_NAME_CHARS] or str(live["id"])[: openbot_api.MAX_NAME_CHARS]
+        title = str(live["title"] or "").strip()[: openbot_api.MAX_TITLE_CHARS]
         new_profile = {
             "schema": 1,
             "slug": slug,
@@ -1388,7 +1400,7 @@ def cmd_capture(args: argparse.Namespace) -> int:
                 f"edit directives/ or hosts/{host}/directives/ directly in openbot-fleet"
             )
 
-        if any(ops.secret_matches(val) for val in (agent_out, desc, name, title)):
+        if any(security.secret_matches(val) for val in (agent_out, desc, name, title)):
             secret_findings.append(f"{slug}@{host}")
 
         changes: list[str] = []
@@ -1447,24 +1459,24 @@ def cmd_capture(args: argparse.Namespace) -> int:
     if not args.dry_run and any_written:
         try:
             ops.run_fleet_check(repo_dir)
-        except ops.FleetError as exc:
+        except _OP_ERRORS as exc:
             console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
-            return exc.exit_code
+            return _exit_code(exc)
 
     commit_result = None
     if args.commit and not args.dry_run and any_written:
         rel_paths = [f"hosts/{host}"]
         try:
-            commit_result = ops.git_commit_paths(
+            commit_result = git_ops.git_commit_paths(
                 repo_dir,
                 rel_paths,
                 f"fleet: capture {args.agent or host}",
                 git_name=args.git_name,
                 git_email=args.git_email,
             )
-        except ops.FleetError as exc:
+        except _OP_ERRORS as exc:
             console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
-            return exc.exit_code
+            return _exit_code(exc)
 
     changed_count = sum(1 for item in captured if item["changes"])
     payload = {
@@ -1508,14 +1520,14 @@ def cmd_leave(args: argparse.Namespace) -> int:
         if sym is not None:
             raise ops.FleetError(f"{sym} is a symlink; refusing to remove")
         if args.commit and (host_dir.exists() or host_dir.is_symlink()):
-            ops.check_clean_staged_index(repo_dir, [f"hosts/{host}"])
+            git_ops.check_clean_staged_index(repo_dir, [f"hosts/{host}"])
         uninstall_entry = uninstall_mod.inspect(SLUG, args.shared_root)
         if uninstall_entry["problems"]:
             raise ops.FleetError("; ".join(uninstall_entry["problems"]))
         report = _compute_drift(repo_dir, host, agents_root, openbot_config)
-    except ops.FleetError as exc:
+    except _OP_ERRORS as exc:
         console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
-        return exc.exit_code
+        return _exit_code(exc)
 
     conn = report["conn"]
     warnings = list(report["warnings"])
@@ -1527,8 +1539,8 @@ def cmd_leave(args: argparse.Namespace) -> int:
     else:
         source_rows = [
             {
-                "id": f"{ops.slugify(live['name']) or live['id']}@{host}",
-                "slug": ops.slugify(live["name"]) or live["id"],
+                "id": f"{paths.slugify(live['name']) or live['id']}@{host}",
+                "slug": paths.slugify(live["name"]) or live["id"],
                 "status": "unregistered_live",
                 "live": live,
                 "profile": {"agents_md_mode": "standalone"},
@@ -1587,7 +1599,7 @@ def cmd_leave(args: argparse.Namespace) -> int:
             try:
                 written = _write_live_instructions(entry["live"], conn, entry["target_md"])
                 entry["written_via"] = written
-            except (net.NetError, OSError, ops.FleetError) as exc:
+            except (net.NetError, OSError, *_OP_ERRORS) as exc:
                 msg = f"{entry['id']}: failed to update live instructions ({exc}); aborting before deleting fleet records"
                 console.emit(args.json, {"ok": False, "error": msg, "warnings": warnings}, f"error: {msg}")
                 return console.EXIT_ERROR
@@ -1602,9 +1614,9 @@ def cmd_leave(args: argparse.Namespace) -> int:
             git_email=args.git_email,
             commit_message=f"fleet: leave {host}",
         )
-    except ops.FleetError as exc:
+    except _OP_ERRORS as exc:
         console.emit(args.json, {"ok": False, "error": str(exc), "warnings": warnings}, f"error: {exc}")
-        return exc.exit_code
+        return _exit_code(exc)
 
     skill_existed = uninstall_entry["status"] != "absent"
     skill_removed = False

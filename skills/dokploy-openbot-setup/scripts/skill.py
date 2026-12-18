@@ -52,8 +52,8 @@ from openbot_skillkit import (  # noqa: E402
     uninstall as uninstall_mod,
 )
 from openbot_skillkit.integrations.dokploy import (  # noqa: E402
-    Api,
     DokployResolutionError,
+    api_from_config,
     compose_names,
     find_compose,
     resolve_environment,
@@ -112,7 +112,6 @@ RECONCILE_KEYS = (
     "autoDeploy",
     "watchPaths",
 )
-TR_FOLD = str.maketrans("\u00e7\u011f\u0131\u00f6\u015f\u00fc\u00c7\u011e\u0130\u00d6\u015e\u00dc", "cgiosuCGIOSU")
 
 REGISTER_SCRIPT = """server="${1:-}"
 claim_file="${2:-}"
@@ -188,14 +187,6 @@ def _ask(as_json: bool, status: str, ask_text: str, extra: dict[str, Any] | None
     return console.EXIT_NEEDS_INPUT
 
 
-def _shared_root_ask(args: Any, action: str, exc: Exception) -> int:
-    ask = (
-        f"where is this host's Shared folder? ({exc}). "
-        f"Run: python3 scripts/skill.py {action} --shared-root <Shared path>"
-    )
-    return _ask(getattr(args, "json", False), "shared_root_needed", ask, {"error": str(exc)})
-
-
 def _panel_access_probe(shared_root: str | None) -> tuple[str, str]:
     try:
         raw = skill_config.read_raw("dokploy-panel-access", shared_root=shared_root)
@@ -250,23 +241,12 @@ def load_config(shared_root: str | None = None) -> dict[str, Any]:
     return data
 
 
-def _api_from_config(cfg: dict[str, Any]) -> tuple[Api, str]:
-    key, source = env.resolve_api_key(cfg["api_key_env"])
-    return Api(cfg["panel_url"], key), source
-
-
-def slugify(text: str) -> str:
-    folded = text.translate(TR_FOLD).lower()
-    slug = re.sub(r"[^a-z0-9]+", "-", folded).strip("-")
-    return re.sub(r"-{2,}", "-", slug)
-
-
 def pad_tail(length: int) -> str:
     return str(1).zfill(max(0, 6 - length))
 
 
 def account_name(display: str) -> str:
-    slug = slugify(display)
+    slug = paths.slugify(display, max_len=None)
     if len(slug) < 6:
         slug += pad_tail(len(slug))
     return slug
@@ -276,14 +256,14 @@ def _normalize_display_and_slug(name: str) -> tuple[str, str]:
     display = " ".join(str(name).split())
     if not display:
         raise ValueError("--name is empty")
-    raw_slug = slugify(display)
+    raw_slug = paths.slugify(display, max_len=None)
     if not raw_slug:
         raise ValueError(f"'{display}' has no letters or digits to build an app name from")
     if len(raw_slug) < 6:
         display += pad_tail(len(raw_slug))
     if len(display) > 32:
         raise ValueError(f"'{display}' is {len(display)} characters; max is 32")
-    folded_slug = slugify(display)
+    folded_slug = paths.slugify(display, max_len=None)
     if len(folded_slug) > 32:
         raise ValueError(f"'{display}' becomes a {len(folded_slug)}-character server name; max is 32")
     return display, folded_slug
@@ -407,7 +387,7 @@ def _target_slug(name: str | None, slug: str | None) -> str | None:
             _, folded_slug = _normalize_display_and_slug(name)
             return folded_slug
         except ValueError:
-            return slugify(name) or None
+            return paths.slugify(name, max_len=None) or None
     return None
 
 
@@ -421,7 +401,7 @@ def cmd_setup(args: Any) -> int:
     try:
         cfg_file = paths.config_path(SLUG, shared_root)
     except paths.PathError as exc:
-        return _shared_root_ask(args, "setup", exc)
+        return console.emit_shared_root_ask(getattr(args, "json", False), "setup", exc)
 
     try:
         existing = _read_existing(shared_root)
@@ -576,7 +556,7 @@ def _check_readiness(args: Any) -> tuple[int, dict[str, Any]]:
         }
 
     try:
-        api, key_source = _api_from_config(cfg)
+        api, key_source = api_from_config(cfg)
         project = resolve_project(api, cfg["project"])
         environment = resolve_environment(project, cfg["environment"] or None)
         provider = resolve_provider(api, cfg["provider"] or None)
@@ -657,7 +637,7 @@ def cmd_gate(args: Any) -> int:
     try:
         paths.config_home(shared_root)
     except paths.PathError as exc:
-        return _shared_root_ask(args, "gate", exc)
+        return console.emit_shared_root_ask(getattr(args, "json", False), "gate", exc)
 
     blockers: list[str] = []
     fp_data: dict[str, Any] = {}
@@ -710,7 +690,7 @@ def cmd_create(args: Any) -> int:
     try:
         cfg = load_config(shared_root)
     except paths.PathError as exc:
-        return _shared_root_ask(args, "create", exc)
+        return console.emit_shared_root_ask(getattr(args, "json", False), "create", exc)
     except skill_config.ConfigMissing as exc:
         return _ask(args.json, "setup_needed", str(exc))
 
@@ -747,7 +727,7 @@ def cmd_create(args: Any) -> int:
         return console.EXIT_OK
 
     try:
-        api, _source = _api_from_config(cfg)
+        api, _source = api_from_config(cfg)
     except env.KeyMissing as exc:
         return _ask(args.json, "api_key_needed", str(exc))
 
@@ -826,7 +806,7 @@ def cmd_register(args: Any) -> int:
     try:
         cfg = load_config(shared_root)
     except paths.PathError as exc:
-        return _shared_root_ask(args, "register", exc)
+        return console.emit_shared_root_ask(getattr(args, "json", False), "register", exc)
     except skill_config.ConfigMissing as exc:
         return _ask(args.json, "setup_needed", str(exc))
 
@@ -865,7 +845,7 @@ def cmd_register(args: Any) -> int:
         return _emit_error(args.json, "claim_required", str(exc))
 
     try:
-        api, _source = _api_from_config(cfg)
+        api, _source = api_from_config(cfg)
     except env.KeyMissing as exc:
         return _ask(args.json, "api_key_needed", str(exc))
 
@@ -940,12 +920,12 @@ def cmd_host_status(args: Any) -> int:
     try:
         cfg = load_config(shared_root)
     except paths.PathError as exc:
-        return _shared_root_ask(args, "host-status", exc)
+        return console.emit_shared_root_ask(getattr(args, "json", False), "host-status", exc)
     except skill_config.ConfigMissing as exc:
         return _ask(args.json, "setup_needed", str(exc))
 
     try:
-        api, _source = _api_from_config(cfg)
+        api, _source = api_from_config(cfg)
     except env.KeyMissing as exc:
         return _ask(args.json, "api_key_needed", str(exc))
 
@@ -998,7 +978,7 @@ def cmd_rename(args: Any) -> int:
     try:
         cfg = load_config(shared_root)
     except paths.PathError as exc:
-        return _shared_root_ask(args, "rename", exc)
+        return console.emit_shared_root_ask(getattr(args, "json", False), "rename", exc)
     except skill_config.ConfigMissing as exc:
         return _ask(args.json, "setup_needed", str(exc))
 
@@ -1021,7 +1001,7 @@ def cmd_rename(args: Any) -> int:
         return console.EXIT_OK
 
     try:
-        api, _source = _api_from_config(cfg)
+        api, _source = api_from_config(cfg)
     except env.KeyMissing as exc:
         return _ask(args.json, "api_key_needed", str(exc))
 
@@ -1068,7 +1048,7 @@ def cmd_delete(args: Any) -> int:
     try:
         cfg = load_config(shared_root)
     except paths.PathError as exc:
-        return _shared_root_ask(args, "delete", exc)
+        return console.emit_shared_root_ask(getattr(args, "json", False), "delete", exc)
     except skill_config.ConfigMissing as exc:
         return _ask(args.json, "setup_needed", str(exc))
 
@@ -1091,7 +1071,7 @@ def cmd_delete(args: Any) -> int:
         return console.EXIT_OK
 
     try:
-        api, _source = _api_from_config(cfg)
+        api, _source = api_from_config(cfg)
     except env.KeyMissing as exc:
         return _ask(args.json, "api_key_needed", str(exc))
 
@@ -1162,8 +1142,7 @@ def build_parser() -> console.Parser:
     p.set_defaults(func=cmd_describe)
 
     p = sub.add_parser("setup", help=COMMANDS["setup"])
-    p.add_argument("--shared-root", help="the host's Shared folder holding openbot-config")
-    p.add_argument("--json", action="store_true")
+    console.add_shared_args(p)
     p.add_argument("--url", help="Dokploy panel address")
     p.add_argument("--api-key-env", help="env/vault key name (default DOKPLOY_API_KEY)")
     p.add_argument("--project", help="Dokploy project holding host apps")
@@ -1180,23 +1159,20 @@ def build_parser() -> console.Parser:
 
     for cmd_name in ("status", "verify"):
         p = sub.add_parser(cmd_name, help=COMMANDS[cmd_name])
-        p.add_argument("--shared-root", help="the host's Shared folder holding openbot-config")
-        p.add_argument("--json", action="store_true")
+        console.add_shared_args(p)
         p.add_argument("--name")
         p.add_argument("--slug")
         p.add_argument("--compose-id")
         p.set_defaults(func=cmd_status if cmd_name == "status" else cmd_verify)
 
     p = sub.add_parser("gate", help=COMMANDS["gate"])
-    p.add_argument("--shared-root", help="the host's Shared folder holding openbot-config")
-    p.add_argument("--json", action="store_true")
+    console.add_shared_args(p)
     p.add_argument("--force", action="store_true")
     p.add_argument("--dry-run", action="store_true", help="report the decision without updating state")
     p.set_defaults(func=cmd_gate)
 
     p = sub.add_parser("create", help=COMMANDS["create"])
-    p.add_argument("--shared-root", help="the host's Shared folder holding openbot-config")
-    p.add_argument("--json", action="store_true")
+    console.add_shared_args(p)
     p.add_argument("--name", required=True, help="display name, free text")
     p.add_argument("--slug", help="app slug, default from display name")
     p.add_argument("--server-name", help="account hostname, default from display name")
@@ -1214,8 +1190,7 @@ def build_parser() -> console.Parser:
     p.set_defaults(func=cmd_create)
 
     p = sub.add_parser("register", help=COMMANDS["register"])
-    p.add_argument("--shared-root", help="the host's Shared folder holding openbot-config")
-    p.add_argument("--json", action="store_true")
+    console.add_shared_args(p)
     p.add_argument("--name")
     p.add_argument("--slug")
     p.add_argument("--compose-id")
@@ -1227,8 +1202,7 @@ def build_parser() -> console.Parser:
     p.set_defaults(func=cmd_register)
 
     p = sub.add_parser("host-status", help=COMMANDS["host-status"])
-    p.add_argument("--shared-root", help="the host's Shared folder holding openbot-config")
-    p.add_argument("--json", action="store_true")
+    console.add_shared_args(p)
     p.add_argument("--name")
     p.add_argument("--slug")
     p.add_argument("--compose-id")
@@ -1237,8 +1211,7 @@ def build_parser() -> console.Parser:
     p.set_defaults(func=cmd_host_status)
 
     p = sub.add_parser("rename", help=COMMANDS["rename"])
-    p.add_argument("--shared-root", help="the host's Shared folder holding openbot-config")
-    p.add_argument("--json", action="store_true")
+    console.add_shared_args(p)
     p.add_argument("--name", required=True, help="new display name")
     p.add_argument("--slug")
     p.add_argument("--compose-id")
@@ -1248,8 +1221,7 @@ def build_parser() -> console.Parser:
     p.set_defaults(func=cmd_rename)
 
     p = sub.add_parser("delete", help=COMMANDS["delete"])
-    p.add_argument("--shared-root", help="the host's Shared folder holding openbot-config")
-    p.add_argument("--json", action="store_true")
+    console.add_shared_args(p)
     p.add_argument("--name")
     p.add_argument("--slug")
     p.add_argument("--compose-id")
@@ -1260,8 +1232,7 @@ def build_parser() -> console.Parser:
     p.set_defaults(func=cmd_delete)
 
     p = sub.add_parser("uninstall", help=COMMANDS["uninstall"])
-    p.add_argument("--shared-root", help="the host's Shared folder holding openbot-config")
-    p.add_argument("--json", action="store_true")
+    console.add_shared_args(p)
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--yes", action="store_true")
     mode.add_argument("--dry-run", action="store_true", help="list files only (default)")

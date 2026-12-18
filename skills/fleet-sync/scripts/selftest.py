@@ -26,6 +26,7 @@ if str(REPO_ROOT / "lib") not in sys.path:
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+from openbot_skillkit import security  # noqa: E402
 import fleet_ops as ops  # noqa: E402
 
 
@@ -295,18 +296,20 @@ class FleetSyncSelftest(unittest.TestCase):
         self.assertIn("# Role Specifics: Tilde", upper)
         self.assertTrue(role.startswith("# Role Specifics: Real"))
 
-        # render_fragments_dir sorts recursively by leading numeric prefix (2- before 05-group/ before 10-)
+        # render_fragments_dir sorts recursively in plain alphabetical order (02- before 05-group/ before 10-)
         # and accepts plain markdown without frontmatter alongside optional metadata
         nested_dir = self.tmp / "nested-directives"
         (nested_dir / "05-group").mkdir(parents=True)
-        (nested_dir / "2-early.md").write_text("# Early\n", encoding="utf-8")
+        (nested_dir / "02-early.md").write_text("# Early\n", encoding="utf-8")
         (nested_dir / "05-group" / "00-sub.md").write_text("---\nenabled: true\n---\n\n# Sub\n", encoding="utf-8")
         (nested_dir / "10-late.md").write_text(
             '---\nenabled: true\nversion: "1.0.0"\ndescription: "note"\n---\n\n# Late\n', encoding="utf-8"
         )
+        (nested_dir / "2-after-ten.md").write_text("# After Ten\n", encoding="utf-8")
         nested_rendered = ops.render_fragments_dir(nested_dir)
         self.assertLess(nested_rendered.index("# Early"), nested_rendered.index("# Sub"))
         self.assertLess(nested_rendered.index("# Sub"), nested_rendered.index("# Late"))
+        self.assertLess(nested_rendered.index("# Late"), nested_rendered.index("# After Ten"))
         self.assertNotIn("version:", nested_rendered)
 
         # unclosed frontmatter or frontmatter missing required 'enabled' raises FleetError
@@ -319,7 +322,7 @@ class FleetSyncSelftest(unittest.TestCase):
         # redact_lines masks full multiline PEM key bodies, not just BEGIN header
         pem_hdr = "-----BEGIN " + "PRIVATE KEY-----"
         pem_ftr = "-----END " + "PRIVATE KEY-----"
-        redacted = ops.redact_lines(["+ok", f"+{pem_hdr}", "+BASE64SECRETBODY==", f"+{pem_ftr}", "+after"])
+        redacted = security.redact_lines(["+ok", f"+{pem_hdr}", "+BASE64SECRETBODY==", f"+{pem_ftr}", "+after"])
         self.assertEqual(redacted[0], "+ok")
         self.assertTrue(all("REDACTED" in item for item in redacted[1:4]))
         self.assertEqual(redacted[4], "+after")

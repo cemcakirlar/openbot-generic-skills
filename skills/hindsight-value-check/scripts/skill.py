@@ -118,36 +118,21 @@ def cmd_describe(_args: Any) -> int:
     return console.EXIT_OK
 
 
-def _payload(as_json: bool, payload: dict[str, Any], code: int, line: str) -> int:
-    console.emit(as_json, payload, line)
-    return code
-
-
 def _invalid(args: Any, field: str, error: str) -> int:
-    payload = {"ok": False, "status": "invalid_value", "field": field, "error": error}
-    return _payload(args.json, payload, console.EXIT_ERROR, f"invalid {field}: {error}")
-
-
-def _shared_root_ask(args: Any, action: str, exc: Exception) -> int:
-    ask = (
-        f"where is this host's Shared folder? ({exc}). "
-        f"Run: python3 scripts/skill.py {action} --shared-root <Shared path>"
-    )
-    payload = {"ok": False, "status": "shared_root_needed", "ask": ask, "error": str(exc)}
-    return _payload(args.json, payload, console.EXIT_NEEDS_INPUT, f"ASK: {ask}")
+    return console.emit_invalid(args.json, field, error)
 
 
 def cmd_setup(args: Any) -> int:
     try:
         paths.config_home(args.shared_root)
     except paths.PathError as exc:
-        return _shared_root_ask(args, "setup", exc)
+        return console.emit_shared_root_ask(args.json, "setup", exc)
 
     try:
         existing = vc.read_existing(args.shared_root)
     except vc.ConfigProblem as exc:
         payload = {"ok": False, "status": "config_unusable", "error": str(exc)}
-        return _payload(args.json, payload, console.EXIT_ERROR, f"error: {exc}")
+        return console.emit_payload(args.json, payload, console.EXIT_ERROR, f"error: {exc}")
     values = vc.merged(existing)
 
     if args.host_record:
@@ -159,7 +144,7 @@ def cmd_setup(args: Any) -> int:
                 "field": "host_record",
                 "error": f"host record not found at {record_path}",
             }
-            return _payload(
+            return console.emit_payload(
                 args.json,
                 payload,
                 console.EXIT_ERROR,
@@ -205,7 +190,7 @@ def cmd_setup(args: Any) -> int:
             "ask": ask,
             "next": [ask],
         }
-        return _payload(args.json, payload, console.EXIT_NEEDS_INPUT, f"ASK: {ask}")
+        return console.emit_payload(args.json, payload, console.EXIT_NEEDS_INPUT, f"ASK: {ask}")
 
     api = Api(url, token=token)
     try:
@@ -228,7 +213,7 @@ def cmd_setup(args: Any) -> int:
                     "ask": ask,
                     "next": [ask],
                 }
-                return _payload(args.json, payload, console.EXIT_NEEDS_INPUT, f"ASK: {ask}")
+                return console.emit_payload(args.json, payload, console.EXIT_NEEDS_INPUT, f"ASK: {ask}")
             payload = {
                 "ok": False,
                 "status": "auth_failed",
@@ -237,7 +222,7 @@ def cmd_setup(args: Any) -> int:
                 "error": str(exc),
                 "next": ["replace the vault key once through openbot.request_api_key; do not loop"],
             }
-            return _payload(
+            return console.emit_payload(
                 args.json,
                 payload,
                 console.EXIT_ERROR,
@@ -255,7 +240,7 @@ def cmd_setup(args: Any) -> int:
             "ask": ask,
             "next": [ask],
         }
-        return _payload(args.json, payload, console.EXIT_NEEDS_INPUT, f"ASK: {ask}")
+        return console.emit_payload(args.json, payload, console.EXIT_NEEDS_INPUT, f"ASK: {ask}")
     except net.NetError as exc:
         ask = (
             f"what is the Hindsight base URL reachable from this host? ({exc}). "
@@ -269,7 +254,7 @@ def cmd_setup(args: Any) -> int:
             "ask": ask,
             "next": [ask],
         }
-        return _payload(args.json, payload, console.EXIT_NEEDS_INPUT, f"ASK: {ask}")
+        return console.emit_payload(args.json, payload, console.EXIT_NEEDS_INPUT, f"ASK: {ask}")
 
     dry_run = bool(getattr(args, "dry_run", False))
     golden_file = vc.golden_path(args.shared_root)
@@ -314,7 +299,7 @@ def cmd_setup(args: Any) -> int:
             f"hindsight: {url} ({len(banks)} banks: {', '.join(banks) or '-'})\n"
             f"golden: {golden_file} (would create/update for {len(banks)} banks)"
         )
-        return _payload(args.json, payload, console.EXIT_OK, line)
+        return console.emit_payload(args.json, payload, console.EXIT_OK, line)
 
     saved = skill_config.save(SLUG, values, args.shared_root)
     vc.write_manifest(args.shared_root)
@@ -323,7 +308,7 @@ def cmd_setup(args: Any) -> int:
         created, added, questions = vc.ensure_golden(golden_file, banks)
     except (OSError, ValueError) as exc:
         payload = {"ok": False, "status": "error", "error": str(exc)}
-        return _payload(args.json, payload, console.EXIT_ERROR, f"error: {exc}")
+        return console.emit_payload(args.json, payload, console.EXIT_ERROR, f"error: {exc}")
 
     sources = vc.source_status(values)
     if questions == 0:
@@ -363,7 +348,7 @@ def cmd_setup(args: Any) -> int:
         f"local sources: {source_text}\n"
         f"next: {next_step}"
     )
-    return _payload(args.json, payload, console.EXIT_OK, line)
+    return console.emit_payload(args.json, payload, console.EXIT_OK, line)
 
 
 def _probe_api(
@@ -382,7 +367,7 @@ def _probe_api(
             line = "not verified: " + "; ".join(
                 str(item) for item in (payload.get("problems") or [payload.get("error") or line])
             )
-        return None, _payload(args.json, payload, code, line)
+        return None, console.emit_payload(args.json, payload, code, line)
     try:
         cfg = vc.load_config(args.shared_root)
     except paths.PathError as exc:
@@ -395,10 +380,10 @@ def _probe_api(
                     f"pass --shared-root <Shared path> or run: python3 scripts/skill.py {action} --shared-root <Shared path>"
                 ],
             }
-            return None, _payload(
+            return None, console.emit_payload(
                 args.json, payload, console.EXIT_DIFF, f"not verified: {exc}"
             )
-        return None, _shared_root_ask(args, action, exc)
+        return None, console.emit_shared_root_ask(args.json, action, exc)
     except vc.ConfigProblem as exc:
         payload = {
             "ok": False,
@@ -538,7 +523,7 @@ def cmd_status(args: Any) -> int:
         f"ready: {payload['hindsight_url']} "
         f"({payload['bank_count']} banks, {payload.get('golden_question_count', 0)} golden questions)"
     )
-    return _payload(args.json, payload, console.EXIT_OK, line)
+    return console.emit_payload(args.json, payload, console.EXIT_OK, line)
 
 
 def cmd_gate(args: Any) -> int:
@@ -743,7 +728,7 @@ def cmd_verify(args: Any) -> int:
         f"verified: {payload['hindsight_url']} "
         f"({payload['bank_count']} banks, {payload.get('golden_question_count', 0)} golden questions)"
     )
-    return _payload(args.json, verified, console.EXIT_OK, line)
+    return console.emit_payload(args.json, verified, console.EXIT_OK, line)
 
 
 def cmd_uninstall(args: Any) -> int:
@@ -764,12 +749,6 @@ def cmd_selftest(_args: Any) -> int:
     return console.EXIT_OK if selftest.run(verbosity=2) else console.EXIT_ERROR
 
 
-def _add_shared(child: console.Parser, *, json_flag: bool = True) -> None:
-    child.add_argument("--shared-root", help="the host's Shared folder holding openbot-config")
-    if json_flag:
-        child.add_argument("--json", action="store_true")
-
-
 def build_parser() -> console.Parser:
     parser = console.Parser(prog="skill.py", description="Hindsight value check skill")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -785,11 +764,11 @@ def build_parser() -> console.Parser:
     )
     child.add_argument("--host-record", help="path to this host's host.json record")
     child.add_argument("--dry-run", action="store_true", help="preview setup without writing files")
-    _add_shared(child)
+    console.add_shared_args(child)
     child.set_defaults(func=cmd_setup)
 
     child = sub.add_parser("status", help=COMMANDS["status"])
-    _add_shared(child)
+    console.add_shared_args(child)
     child.set_defaults(func=cmd_status)
 
     child = sub.add_parser("gate", help=COMMANDS["gate"])
@@ -814,14 +793,14 @@ def build_parser() -> console.Parser:
     child.set_defaults(func=cmd_report)
 
     child = sub.add_parser("verify", help=COMMANDS["verify"])
-    _add_shared(child)
+    console.add_shared_args(child)
     child.set_defaults(func=cmd_verify)
 
     child = sub.add_parser("uninstall", help=COMMANDS["uninstall"])
     mode = child.add_mutually_exclusive_group()
     mode.add_argument("--yes", action="store_true", help="delete the managed data folder")
     mode.add_argument("--dry-run", action="store_true", help="list files only (default)")
-    _add_shared(child)
+    console.add_shared_args(child)
     child.set_defaults(func=cmd_uninstall)
 
     child = sub.add_parser("selftest", help=COMMANDS["selftest"])

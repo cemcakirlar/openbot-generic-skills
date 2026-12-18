@@ -270,6 +270,10 @@ library, run `bootstrap.py` so installed skill copies use the new shared copy.
 
 ## Editing rules
 
+- Follow `CONTRIBUTING.md` for shared-library-first rules (put shared or
+  generic OpenBot/Git/security/host helpers in `lib/openbot_skillkit/` or
+  `lib/openbot_skillkit/integrations/`, and keep all `skillkit_bootstrap.py`
+  copies identical).
 - Make source changes in this repository; never edit installed copies under
   `.agents/` or `.claude/` by hand.
 - Keep `lib/openbot_skillkit` Python standard-library only and compatible with

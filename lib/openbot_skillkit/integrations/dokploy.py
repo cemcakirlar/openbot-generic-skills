@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .. import net
+from .. import env, net
 
 USER_AGENT = "openbot-dokploy-panel-access/2.0"
 ENDPOINT_RE = re.compile(r"^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+$")
@@ -127,3 +127,9 @@ def compose_names(project: dict[str, Any]) -> list[str]:
         for environment in project.get("environments") or []
         for compose in environment.get("compose") or []
     ]
+
+
+def api_from_config(cfg: dict[str, Any], *, timeout: float = 90) -> tuple[Api, str]:
+    """Construct an ``Api`` client from a skill config dict and return ``(api, key_source)``."""
+    key, source = env.resolve_api_key(cfg["api_key_env"])
+    return Api(cfg["panel_url"], key, timeout=timeout), source

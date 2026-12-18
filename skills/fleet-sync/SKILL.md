@@ -91,8 +91,8 @@ only if you intentionally want `AGENTS.md`-only sync for those agents).
 - **Normal sync is strictly `Fleet -> Server` (`apply`):** Every tier's
   `directives/` folder (`directives/`, `hosts/<host>/directives/`, and
   `hosts/<host>/agents/<slug>/directives/`) is optional, may be empty, and
-  traverses subfolders and `.md` fragments recursively by leading numeric prefix
-  (`00-`, `10-`, ...; skipping `.`/`_`/`-` files). YAML frontmatter is optional
+  traverses subfolders and `.md` fragments recursively in alphabetical order
+  (soft convention: zero-padded two-digit prefixes like `10-`, `20-`, ...; skipping `.`/`_`/`-` files). YAML frontmatter is optional
   (plain Markdown files are enabled by default); when frontmatter is present,
   `enabled` (`true` or `false`) is required, while `reason` and custom metadata
   keys (e.g., `version`, `description`) are optional and stripped from rendered

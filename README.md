@@ -9,6 +9,7 @@ when interpretation or wording is actually needed.
 ```text
 openbot-generic-skills/
 ├── AGENTS.md                        # agent entry point: run bootstrap, report, stop
+├── CONTRIBUTING.md                  # shared-lib, skill contract, directive, and test guidelines
 ├── SKILL.md                         # repository skill signature and command guide
 ├── bootstrap.py                     # repo entry point: setup/status/catalog/availability/gate/doctor...
 ├── doctor.py                        # genericness and portability gate for repository files
@@ -26,9 +27,12 @@ openbot-generic-skills/
 │   ├── scratch.py                   # per-skill scratch folders and CLI
 │   ├── net.py                       # stdlib HTTP/JSON client with redirect refusal
 │   ├── sqlite_ro.py                 # read-only SQLite through Path.as_uri()
+│   ├── security.py                  # secret pattern detection and line/PEM redaction
+│   ├── git_ops.py                   # safe ff-only pulls, index checks, and scoped commits
+│   ├── directives.py                # frontmatter, strict templates, and skills-lock helpers
 │   ├── uninstall.py                 # safe per-skill data folder removal
 │   ├── install.py                   # install/status the host shared copy
-│   └── integrations/                # dokploy.py panel client, hindsight.py API/bank helpers
+│   └── integrations/                # dokploy.py, hindsight.py, and openbot.py clients
 ├── skills/
 │   ├── dokploy-panel-access/        # Dokploy API skill
 │   ├── dokploy-openbot-setup/       # OpenBot host compose lifecycle on Dokploy
@@ -316,6 +320,12 @@ for the endpoint map. Highlights:
 - `status` and `verify` call only `project.all` (read-only); `post` supports
   `--dry-run`, which prints field names only.
 - `uninstall` touches only `<Shared>/openbot-config/skills/dokploy-panel-access/`.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for shared-library-first rules, the skill
+command contract, optional `directives/` templates, portability/security checks,
+and test requirements.
 
 ## Tests
 

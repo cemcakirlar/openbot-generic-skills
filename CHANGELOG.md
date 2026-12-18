@@ -10,15 +10,25 @@ releases for now.
 ## [Unreleased]
 
 ### Added
-- **Shared library (`openbot_skillkit` `1.2.0`, `SKILLKIT_API = 1`)**: stdlib-only,
+- **Shared library (`openbot_skillkit` `1.3.0`, `SKILLKIT_API = 1`)**: stdlib-only,
   cross-platform (Linux, macOS, Windows) modules for shared paths (including
-  `openbot_user_data_dirs`, `detect_openbot_config`, `slugify_host`, and
-  `detect_server_name` from `openbot-team-server-v2.json` / `openbot-hosts` /
-  hostname), directive frontmatter/template/skill-lock helpers (`directives`),
-  atomic UTF-8 file I/O, console/JSON output, config and manifest
-  management, env/vault key lookup, setup protocol, deterministic decision
-  gates, scratch folders, redirect-refusing HTTP/JSON client, read-only SQLite,
-  safe per-skill uninstall, and host shared-copy installation.
+  `openbot_user_data_dirs`, `detect_openbot_config`, `slugify_host`, `slugify`,
+  `default_os_name`, `detect_runtime`, `probe_openbot_config`,
+  `probe_agents_root`, and `detect_server_name` from
+  `openbot-team-server-v2.json` / `openbot-hosts` / hostname), directive
+  frontmatter/template/skill-lock helpers (`directives`), secret detection and
+  redaction (`security`), safe Git operations (`git_ops`), OpenBot loopback
+  Local Scripts API and read-only `projection_agents` helpers
+  (`integrations.openbot`), Dokploy `api_from_config` (`integrations.dokploy`),
+  atomic UTF-8 file I/O, console/JSON output (including `add_shared_args` and
+  `emit_shared_root_ask`), config and manifest management, env/vault key lookup,
+  setup protocol, deterministic decision gates, scratch folders,
+  redirect-refusing HTTP/JSON client, read-only SQLite, safe per-skill
+  uninstall, and host shared-copy installation.
+- **Contributor guide (`CONTRIBUTING.md`)**: documents shared-library-first
+  rules, `skillkit_bootstrap.py` parity, the common skill contract, optional
+  skill-injected `directives/` rules, portability/security checks, and test
+  commands (linked from `README.md` and `AGENTS.md`).
 - **Repository entry point (`bootstrap.py` `1.1.3`)**: skill-contract CLI
   (`describe`, `setup`, `status`, `gate`, `doctor`, `catalog`, `install-guide`,
   `refresh-guide`, `verify`, `uninstall`, `selftest`) and runtime library
@@ -35,9 +45,9 @@ releases for now.
     and `integrations.dokploy` (`resolve_project`, `resolve_environment`,
     `resolve_provider`, `find_compose`, `compose_names`).
   - `hindsight-setup` (`1.0.0`, `order: 20`)
-  - `hindsight-memory` (`1.1.0`, `order: 30`)
+  - `hindsight-memory` (`1.1.1`, `order: 30`)
   - `hindsight-value-check` (`1.0.0`, `order: 40`)
-  - `fleet-sync` (`2.1.0`, `order: 50`): register/unregister hosts, apply 3-tier
+  - `fleet-sync` (`2.2.0`, `order: 50`): register/unregister hosts, apply 3-tier
     composed `AGENTS.md` (`directives/`, `hosts/<host>/directives/`, and
     `hosts/<host>/agents/<slug>/directives/`) and profile `title`/`description`
     from `openbot-fleet`, mirror skill-injected directives via `sync-skills`,
@@ -47,8 +57,30 @@ releases for now.
   `macos-latest`.
 
 ### Changed
+- **Shared-lib extraction & bootstrap sync (`openbot_skillkit` `1.3.0`)**:
+  extracted generic security, Git, OpenBot API/DB, host-probe/`slugify`,
+  `dokploy.api_from_config`, and `console` CLI/ask helpers out of individual
+  skills (`fleet-sync`, `dokploy-panel-access`, `dokploy-openbot-setup`,
+  `hindsight-setup`, `hindsight-value-check`) with no compatibility shims,
+  synced drifted `skills/*/scripts/skillkit_bootstrap.py` copies to one
+  identical implementation, and added a SHA-256 drift test plus unit tests in
+  `tests/test_skillkit.py`.
+- **Plain alphabetical directive traversal & deduplicated Hindsight directive
+  (`openbot_skillkit.directives`, `hindsight-memory` `1.1.1`)**: removed strict
+  numeric-prefix parsing in favor of plain alphabetical traversal (keeping
+  zero-padded prefixes like `10-`, `20-`, `30-` as a soft convention) and
+  trimmed `skills/hindsight-memory/directives/30-hindsight-memory.md` to
+  Hindsight-specific delta rules only (keeping silent corrections explicit).
+- **Review fixes (`openbot_skillkit` `1.3.0`, `fleet-sync` `2.2.0`)**: aligned
+  `security.PEM_BEGIN_RE` with `SECRET_PATTERNS`, added `-c core.quotepath=false`
+  and `_run_git` in `git_ops`, enforced `agents_root` containment on
+  `workspacePath` in `integrations.openbot.resolve_workspace`, fixed
+  `listener_active` on `OpenBotError`, added `read_db_agents_from_conn` (reused
+  by `hindsight-value-check/scripts/audit.py`), split `load_live_agents`,
+  aligned `probe_openbot_config`'s `platform_name` parameter, and moved
+  `_payload`/`_invalid` to `console` (`emit_payload`/`emit_invalid`).
 - **Skill-injected directives (`openbot_skillkit.directives`, `fleet-sync` `2.1.0`,
-  `hindsight-memory` `1.1.0`)**: add separate `fleet-sync sync-skills
+  `hindsight-memory` `1.1.1`)**: add separate `fleet-sync sync-skills
   [--agent] [--prune] [--commit] [--dry-run]` command that reads each live
   agent's `.openbot/skills-lock.json` and `<workspace>/.agents/skills/<slug>/directives/*.md`
   templates (strictly whitelisted `{{agent_slug}}`, `{{agent_name}}`,
@@ -64,7 +96,7 @@ releases for now.
   `directives/common.d/`, `directives/common.md`, `hosts/<host>/directives.d/`,
   `hosts/<host>/directives.md`, and `hosts/<host>/agents/<slug>/role.md` with
   one uniform optional `directives/` folder at fleet, host, and agent tiers
-  (depth-first numeric-prefix traversal with no fallbacks or generated
+  (depth-first alphabetical traversal with no fallbacks or generated
   `common.md`; YAML frontmatter is optional for plain Markdown, while any
   frontmatter block requires `enabled` and allows optional `reason` and custom
   metadata keys, preserved on `capture`). Separate fleet/host directives from agent directives using

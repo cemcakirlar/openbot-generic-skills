@@ -315,3 +315,60 @@ def detect_server_name(
     if team_slug:
         return team_slug, "openbot-team-server"
     return "", ""
+
+
+def slugify(value: str, *, min_len: int = 1, max_len: int | None = 63) -> str:
+    """Fold Turkish/ASCII text into a lowercase hyphenated slug within bounds."""
+    folded = value.strip().translate(_TR_FOLD).lower()
+    folded = re.sub(r"[^a-z0-9-]+", "-", folded)
+    folded = re.sub(r"-{2,}", "-", folded).strip("-")
+    if max_len is not None and len(folded) > max_len:
+        folded = folded[:max_len].rstrip("-")
+    if len(folded) < min_len:
+        return ""
+    return folded
+
+
+def default_os_name() -> str:
+    plat = sys.platform.lower()
+    if plat == "darwin":
+        return "macos"
+    if plat.startswith("win"):
+        return "windows"
+    return "linux"
+
+
+def detect_runtime() -> str:
+    if os.environ.get("OPENBOT_RUNTIME") in ("docker", "native"):
+        return os.environ["OPENBOT_RUNTIME"]
+    if os.environ.get("container") or (Path("/") / ".dockerenv").exists():
+        return "docker"
+    return "native"
+
+
+def probe_openbot_config(
+    environ: Mapping[str, str] | None = None,
+    *,
+    home: Path | None = None,
+    platform_name: str | None = None,
+) -> str:
+    found = detect_openbot_config(environ=environ, home=home, platform_name=platform_name)
+    if found is not None:
+        return str(found)
+    candidates = openbot_user_data_dirs(environ=environ, home=home, platform_name=platform_name)
+    return str(candidates[0]) if candidates else ""
+
+
+def probe_agents_root(root_shared: str | os.PathLike[str] | None = None) -> str:
+    try:
+        shared = shared_root(root_shared)
+    except PathError:
+        shared = None
+    if shared is not None:
+        sibling = shared.parent / "Agents"
+        if sibling.is_dir():
+            return str(sibling)
+    fallback = Path.home() / "OpenBot" / "Agents"
+    if fallback.is_dir():
+        return str(fallback)
+    return str(shared.parent / "Agents") if shared is not None else ""

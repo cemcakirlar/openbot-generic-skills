@@ -49,7 +49,7 @@ from openbot_skillkit import (  # noqa: E402
     setup as setup_mod,
     uninstall as uninstall_mod,
 )
-from openbot_skillkit.integrations.dokploy import Api, valid_endpoint  # noqa: E402
+from openbot_skillkit.integrations.dokploy import api_from_config, valid_endpoint  # noqa: E402
 
 SLUG = "dokploy-panel-access"
 VERSION = "2.0.0"
@@ -141,11 +141,6 @@ def load_config(shared_root: str | None = None) -> dict[str, Any]:
         raise skill_config.ConfigMissing(f"api_key_env is not a valid key name: {key_env!r}")
     data["api_key_env"] = key_env
     return data
-
-
-def _api_from_config(cfg: dict[str, Any]) -> tuple[Api, str]:
-    key, source = env.resolve_api_key(cfg["api_key_env"])
-    return Api(cfg["panel_url"], key), source
 
 
 def cmd_describe(_args: Any) -> int:
@@ -280,7 +275,7 @@ def cmd_status(args: Any) -> int:
         )
 
     try:
-        api, source = _api_from_config(cfg)
+        api, source = api_from_config(cfg)
         result = api.get("project.all")
     except env.KeyMissing as exc:
         return _status_payload(
@@ -459,7 +454,7 @@ def cmd_get(args: Any) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return console.EXIT_NEEDS_INPUT
     try:
-        api, _source = _api_from_config(cfg)
+        api, _source = api_from_config(cfg)
         result = api.get(args.endpoint, **params)
     except env.KeyMissing as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -497,7 +492,7 @@ def cmd_post(args: Any) -> int:
         )
         return console.EXIT_OK
     try:
-        api, _source = _api_from_config(cfg)
+        api, _source = api_from_config(cfg)
         result = api.post(args.endpoint, payload)
     except env.KeyMissing as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -512,7 +507,7 @@ def cmd_post(args: Any) -> int:
 def cmd_verify(args: Any) -> int:
     try:
         cfg = load_config(args.shared_root)
-        api, source = _api_from_config(cfg)
+        api, source = api_from_config(cfg)
         result = api.get("project.all")
     except paths.PathError as exc:
         return _status_payload(

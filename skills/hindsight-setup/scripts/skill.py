@@ -132,23 +132,8 @@ def cmd_describe(_args: Any) -> int:
     return console.EXIT_OK
 
 
-def _payload(as_json: bool, payload: dict[str, Any], code: int, line: str) -> int:
-    console.emit(as_json, payload, line)
-    return code
-
-
 def _invalid(args: Any, field: str, error: str) -> int:
-    payload = {"ok": False, "status": "invalid_value", "field": field, "error": error}
-    return _payload(args.json, payload, console.EXIT_ERROR, f"invalid {field}: {error}")
-
-
-def _shared_root_ask(args: Any, action: str, exc: Exception) -> int:
-    ask = (
-        f"where is this host's Shared folder? ({exc}). "
-        f"Run: python3 scripts/skill.py {action} --shared-root <Shared path>"
-    )
-    payload = {"ok": False, "status": "shared_root_needed", "ask": ask, "error": str(exc)}
-    return _payload(args.json, payload, console.EXIT_NEEDS_INPUT, f"ASK: {ask}")
+    return console.emit_invalid(args.json, field, error)
 
 
 def _read_existing(shared_root: str | os.PathLike[str] | None = None) -> dict[str, Any]:
@@ -243,7 +228,7 @@ def _network_error_payload(
                 "ask": ask,
                 "next": [ask],
             }
-            return _payload(
+            return console.emit_payload(
                 args.json, payload, console.EXIT_NEEDS_INPUT, f"ASK: {ask}"
             )
         payload = {
@@ -256,10 +241,10 @@ def _network_error_payload(
                 "replace the vault key once through openbot.request_api_key; do not loop"
             ],
         }
-        return _payload(args.json, payload, console.EXIT_ERROR, f"auth failed: {exc}")
+        return console.emit_payload(args.json, payload, console.EXIT_ERROR, f"auth failed: {exc}")
     if setup:
         payload = _url_ask(url, str(exc), key_name, key_status=key_status)
-        return _payload(
+        return console.emit_payload(
             args.json, payload, console.EXIT_NEEDS_INPUT, f"ASK: {payload['ask']}"
         )
     payload = {
@@ -273,7 +258,7 @@ def _network_error_payload(
             "then run: python3 scripts/skill.py setup --url <Hindsight base URL>"
         ],
     }
-    return _payload(
+    return console.emit_payload(
         args.json, payload, console.EXIT_ERROR, f"Hindsight unavailable: {exc}"
     )
 
@@ -282,12 +267,12 @@ def cmd_setup(args: Any) -> int:
     try:
         paths.config_home(args.shared_root)
     except paths.PathError as exc:
-        return _shared_root_ask(args, "setup", exc)
+        return console.emit_shared_root_ask(args.json, "setup", exc)
     try:
         existing = _read_existing(args.shared_root)
     except RuntimeError as exc:
         payload = {"ok": False, "status": "config_unusable", "error": str(exc)}
-        return _payload(args.json, payload, console.EXIT_ERROR, f"error: {exc}")
+        return console.emit_payload(args.json, payload, console.EXIT_ERROR, f"error: {exc}")
     values = _merge(existing)
 
     if args.api_key_env is not None:
@@ -328,7 +313,7 @@ def cmd_setup(args: Any) -> int:
             "ask": ask,
             "next": [ask],
         }
-        return _payload(args.json, payload, console.EXIT_NEEDS_INPUT, f"ASK: {ask}")
+        return console.emit_payload(args.json, payload, console.EXIT_NEEDS_INPUT, f"ASK: {ask}")
 
     try:
         api.health(timeout=3)
@@ -364,7 +349,7 @@ def cmd_setup(args: Any) -> int:
             f"hindsight: {url} ({len(banks)} banks: {', '.join(banks) or '-'})\n"
             "next: follow SKILL.md and references/host-checklist.md; create only missing banks"
         )
-        return _payload(args.json, payload, console.EXIT_OK, line)
+        return console.emit_payload(args.json, payload, console.EXIT_OK, line)
 
     saved = skill_config.save(SLUG, values, args.shared_root)
     skill_config.write_manifest(
@@ -388,7 +373,7 @@ def cmd_setup(args: Any) -> int:
         f"hindsight: {url} ({len(banks)} banks: {', '.join(banks) or '-'})\n"
         "next: follow SKILL.md and references/host-checklist.md; create only missing banks"
     )
-    return _payload(args.json, payload, console.EXIT_OK, line)
+    return console.emit_payload(args.json, payload, console.EXIT_OK, line)
 
 
 def _ready_status(
@@ -402,7 +387,7 @@ def _ready_status(
                 "problems": problems,
                 "next": next_steps,
             }
-            return None, _payload(
+            return None, console.emit_payload(
                 args.json,
                 payload,
                 console.EXIT_DIFF,
@@ -414,7 +399,7 @@ def _ready_status(
             "problems": problems,
             "next": next_steps,
         }
-        return None, _payload(args.json, payload, code, f"{status}: " + "; ".join(problems))
+        return None, console.emit_payload(args.json, payload, code, f"{status}: " + "; ".join(problems))
 
     try:
         cfg = _load_config(args.shared_root)
@@ -423,7 +408,7 @@ def _ready_status(
             return failure("shared_root_needed", [str(exc)], [
                 f"pass --shared-root <Shared path> or run: python3 scripts/skill.py {action} --shared-root <Shared path>"
             ], console.EXIT_DIFF)
-        return None, _shared_root_ask(args, action, exc)
+        return None, console.emit_shared_root_ask(args.json, action, exc)
     except RuntimeError as exc:
         return failure(
             "setup_required",
@@ -489,7 +474,7 @@ def cmd_status(args: Any) -> int:
     if payload is None:
         return code
     line = f"ready: {payload['hindsight_url']} ({payload['bank_count']} banks)"
-    return _payload(args.json, payload, console.EXIT_OK, line)
+    return console.emit_payload(args.json, payload, console.EXIT_OK, line)
 
 
 def cmd_verify(args: Any) -> int:
@@ -497,7 +482,7 @@ def cmd_verify(args: Any) -> int:
     if payload is None:
         return code
     line = f"verified: {payload['hindsight_url']} ({payload['bank_count']} banks)"
-    return _payload(args.json, payload, console.EXIT_OK, line)
+    return console.emit_payload(args.json, payload, console.EXIT_OK, line)
 
 
 def cmd_gate(args: Any) -> int:
@@ -560,7 +545,7 @@ def _api_or_error(
     try:
         cfg = _load_config(args.shared_root)
     except paths.PathError as exc:
-        return None, _shared_root_ask(args, action, exc)
+        return None, console.emit_shared_root_ask(args.json, action, exc)
     except RuntimeError as exc:
         payload = {
             "ok": False,
@@ -568,7 +553,7 @@ def _api_or_error(
             "problems": [str(exc)],
             "next": ["run: python3 scripts/skill.py setup --url <Hindsight base URL>"],
         }
-        return None, _payload(
+        return None, console.emit_payload(
             args.json, payload, console.EXIT_NEEDS_INPUT, f"setup required: {exc}"
         )
     effective = _effective(cfg)
@@ -583,7 +568,7 @@ def _api_or_error(
             "problems": [str(exc)],
             "next": ["save the key in the OpenBot vault or set it in this environment"],
         }
-        return None, _payload(
+        return None, console.emit_payload(
             args.json, payload, console.EXIT_NEEDS_INPUT, f"error: {exc}"
         )
     return (api, key_status, effective), 0
@@ -606,7 +591,7 @@ def _write_error(
                 "ask": ask,
                 "next": [ask],
             }
-            return _payload(args.json, payload, console.EXIT_NEEDS_INPUT, f"ASK: {ask}")
+            return console.emit_payload(args.json, payload, console.EXIT_NEEDS_INPUT, f"ASK: {ask}")
         payload = {
             "ok": False,
             "status": "auth_failed",
@@ -614,14 +599,14 @@ def _write_error(
             "problems": [str(exc)],
             "next": ["replace the vault key once through openbot.request_api_key; do not loop"],
         }
-        return _payload(args.json, payload, console.EXIT_ERROR, f"auth failed: {exc}")
+        return console.emit_payload(args.json, payload, console.EXIT_ERROR, f"auth failed: {exc}")
     payload = {
         "ok": False,
         "status": "hindsight_error",
         "problems": [str(exc)],
         "next": ["check Hindsight reachability and the saved hindsight_url"],
     }
-    return _payload(args.json, payload, console.EXIT_ERROR, f"error: {exc}")
+    return console.emit_payload(args.json, payload, console.EXIT_ERROR, f"error: {exc}")
 
 
 def cmd_probe(args: Any) -> int:
@@ -651,7 +636,7 @@ def cmd_probe(args: Any) -> int:
         try:
             cfg = _load_config(args.shared_root)
         except paths.PathError as exc:
-            return _shared_root_ask(args, "probe", exc)
+            return console.emit_shared_root_ask(args.json, "probe", exc)
         except RuntimeError as exc:
             payload = {
                 "ok": False,
@@ -661,7 +646,7 @@ def cmd_probe(args: Any) -> int:
                     "pass --url <Hindsight base URL> or run: python3 scripts/skill.py setup --url <Hindsight base URL>"
                 ],
             }
-            return _payload(
+            return console.emit_payload(
                 args.json, payload, console.EXIT_NEEDS_INPUT, f"setup required: {exc}"
             )
         values = _effective(cfg)
@@ -686,7 +671,7 @@ def cmd_probe(args: Any) -> int:
             "ask": str(exc),
             "next": [str(exc)],
         }
-        return _payload(args.json, payload, console.EXIT_NEEDS_INPUT, f"ASK: {exc}")
+        return console.emit_payload(args.json, payload, console.EXIT_NEEDS_INPUT, f"ASK: {exc}")
     try:
         health = api.health(timeout=3)
         banks = api.bank_ids(timeout=8)
@@ -704,7 +689,7 @@ def cmd_probe(args: Any) -> int:
         "bank_count": len(banks),
     }
     line = f"healthy: {url} ({len(banks)} banks: {', '.join(banks) or '-'})"
-    return _payload(args.json, payload, console.EXIT_OK, line)
+    return console.emit_payload(args.json, payload, console.EXIT_OK, line)
 
 
 def cmd_banks(args: Any) -> int:
@@ -769,7 +754,7 @@ def cmd_create_bank(args: Any) -> int:
             "hindsight_url": effective["hindsight_url"],
             "bank_ids": existing,
         }
-        return _payload(
+        return console.emit_payload(
             args.json,
             payload,
             console.EXIT_OK,
@@ -787,7 +772,7 @@ def cmd_create_bank(args: Any) -> int:
             "hindsight_url": effective["hindsight_url"],
             "bank_ids": existing,
         }
-        return _payload(
+        return console.emit_payload(
             args.json,
             payload,
             console.EXIT_OK,
@@ -807,7 +792,7 @@ def cmd_create_bank(args: Any) -> int:
         "hindsight_url": effective["hindsight_url"],
         "response": response,
     }
-    return _payload(args.json, payload, console.EXIT_OK, f"created: {bank_id}")
+    return console.emit_payload(args.json, payload, console.EXIT_OK, f"created: {bank_id}")
 
 def cmd_import_template(args: Any) -> int:
     bank_id, code = _validated_bank_id(args, args.bank_id)
@@ -827,7 +812,7 @@ def cmd_import_template(args: Any) -> int:
             "template": str(template_path),
             "error": f"template file could not be read as JSON: {exc}",
         }
-        return _payload(
+        return console.emit_payload(
             args.json, payload, console.EXIT_ERROR, f"error: {payload['error']}"
         )
     if not isinstance(manifest, dict) or not manifest:
@@ -837,7 +822,7 @@ def cmd_import_template(args: Any) -> int:
             "template": str(template_path),
             "error": "template manifest must be a non-empty JSON object",
         }
-        return _payload(
+        return console.emit_payload(
             args.json, payload, console.EXIT_ERROR, f"error: {payload['error']}"
         )
     resolved, code = _api_or_error(args, "import-template")
@@ -858,7 +843,7 @@ def cmd_import_template(args: Any) -> int:
             "error": f"bank {bank_id!r} does not exist; create it first",
             "next": [f'run: python3 scripts/skill.py create-bank {bank_id} --name "<Agent name> @ <host>"'],
         }
-        return _payload(
+        return console.emit_payload(
             args.json,
             payload,
             console.EXIT_ERROR,
@@ -885,7 +870,7 @@ def cmd_import_template(args: Any) -> int:
         line = f"dry run: would import template {template_path.name} into {bank_id}"
     else:
         line = f"imported template {template_path.name} into {bank_id}"
-    return _payload(args.json, payload, console.EXIT_OK, line)
+    return console.emit_payload(args.json, payload, console.EXIT_OK, line)
 
 
 def cmd_uninstall(args: Any) -> int:
@@ -906,12 +891,6 @@ def cmd_selftest(_args: Any) -> int:
     return console.EXIT_OK if selftest.run(verbosity=2) else console.EXIT_ERROR
 
 
-def _add_shared(child: console.Parser, *, json_flag: bool = True) -> None:
-    child.add_argument("--shared-root", help="the host's Shared folder holding openbot-config")
-    if json_flag:
-        child.add_argument("--json", action="store_true")
-
-
 def build_parser() -> console.Parser:
     parser = console.Parser(prog="skill.py", description="Hindsight setup skill")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -926,11 +905,11 @@ def build_parser() -> console.Parser:
         help="environment or vault key name for optional Hindsight API auth",
     )
     child.add_argument("--dry-run", action="store_true", help="preview setup without writing files")
-    _add_shared(child)
+    console.add_shared_args(child)
     child.set_defaults(func=cmd_setup)
 
     child = sub.add_parser("status", help=COMMANDS["status"])
-    _add_shared(child)
+    console.add_shared_args(child)
     child.set_defaults(func=cmd_status)
 
     child = sub.add_parser("gate", help=COMMANDS["gate"])
@@ -949,36 +928,36 @@ def build_parser() -> console.Parser:
         "--api-key-env",
         help="environment or vault key name for optional Hindsight API auth",
     )
-    _add_shared(child)
+    console.add_shared_args(child)
     child.set_defaults(func=cmd_probe)
 
     child = sub.add_parser("banks", help=COMMANDS["banks"])
-    _add_shared(child)
+    console.add_shared_args(child)
     child.set_defaults(func=cmd_banks)
 
     child = sub.add_parser("create-bank", help=COMMANDS["create-bank"])
     child.add_argument("bank_id", help="bank id, for example agent@host or fleet")
     child.add_argument("--name", help="display name for a new bank; defaults to bank id")
     child.add_argument("--dry-run", action="store_true", help="print the plan without creating")
-    _add_shared(child)
+    console.add_shared_args(child)
     child.set_defaults(func=cmd_create_bank)
 
     child = sub.add_parser("import-template", help=COMMANDS["import-template"])
     child.add_argument("bank_id", help="existing bank id to receive the template")
     child.add_argument("--file", help="template JSON path; defaults to the bundled teammate template")
     child.add_argument("--dry-run", action="store_true", help="preview import without applying")
-    _add_shared(child)
+    console.add_shared_args(child)
     child.set_defaults(func=cmd_import_template)
 
     child = sub.add_parser("verify", help=COMMANDS["verify"])
-    _add_shared(child)
+    console.add_shared_args(child)
     child.set_defaults(func=cmd_verify)
 
     child = sub.add_parser("uninstall", help=COMMANDS["uninstall"])
     mode = child.add_mutually_exclusive_group()
     mode.add_argument("--yes", action="store_true", help="delete the managed data folder")
     mode.add_argument("--dry-run", action="store_true", help="list files only (default)")
-    _add_shared(child)
+    console.add_shared_args(child)
     child.set_defaults(func=cmd_uninstall)
 
     child = sub.add_parser("selftest", help=COMMANDS["selftest"])

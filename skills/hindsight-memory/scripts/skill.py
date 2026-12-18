@@ -55,7 +55,7 @@ from openbot_skillkit.integrations.hindsight import (  # noqa: E402
 )
 
 SLUG = "hindsight-memory"
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 SUMMARY = (
     "Keep an agent's long-term memory in its assigned Hindsight bank, and a fact "
     "every host needs in the shared fleet bank: recall durable context before "
@@ -109,11 +109,6 @@ def build_describe() -> dict[str, Any]:
 def cmd_describe(_args: Any) -> int:
     console.print_json(build_describe())
     return console.EXIT_OK
-
-
-def _payload(as_json: bool, payload: dict[str, Any], code: int, line: str) -> int:
-    console.emit(as_json, payload, line)
-    return code
 
 
 def _detect_workspace(explicit: str | None) -> pathlib.Path | None:
@@ -287,7 +282,7 @@ def cmd_status(args: Any) -> int:
     payload = inspect_workspace(args.workspace)
     if payload["ok"]:
         line = f"enrolled: {payload['bank_id']} at {payload['agents_file']}"
-        return _payload(args.json, payload, console.EXIT_OK, line)
+        return console.emit_payload(args.json, payload, console.EXIT_OK, line)
     code = (
         console.EXIT_NEEDS_INPUT
         if payload["status"]
@@ -297,7 +292,7 @@ def cmd_status(args: Any) -> int:
     line = f"{payload['status']}: " + "; ".join(payload.get("problems") or [])
     if payload.get("ask"):
         line = f"ASK: {payload['ask']}"
-    return _payload(args.json, payload, code, line)
+    return console.emit_payload(args.json, payload, code, line)
 
 
 def cmd_setup(args: Any) -> int:
@@ -309,11 +304,11 @@ def cmd_setup(args: Any) -> int:
             "Run: python3 scripts/skill.py setup --shared-root <Shared path>"
         )
         payload = {"ok": False, "status": "shared_root_needed", "ask": ask, "error": str(exc)}
-        return _payload(args.json, payload, console.EXIT_NEEDS_INPUT, f"ASK: {ask}")
+        return console.emit_payload(args.json, payload, console.EXIT_NEEDS_INPUT, f"ASK: {ask}")
     payload = inspect_workspace(args.workspace)
     if not payload["ok"] and payload["status"] in ("workspace_needed", "agents_file_missing", "agents_file_unreadable"):
         line = f"ASK: {payload.get('ask')}"
-        return _payload(args.json, payload, console.EXIT_NEEDS_INPUT, line)
+        return console.emit_payload(args.json, payload, console.EXIT_NEEDS_INPUT, line)
     dry_run = bool(getattr(args, "dry_run", False))
     manifest_path = paths.manifest_path(SLUG, args.shared_root)
     if payload["ok"]:
@@ -333,7 +328,7 @@ def cmd_setup(args: Any) -> int:
             payload["manifest"] = str(manifest)
             payload["configured"] = True
             line = f"enrolled: {payload['bank_id']} at {payload['agents_file']}"
-        return _payload(args.json, payload, console.EXIT_OK, line)
+        return console.emit_payload(args.json, payload, console.EXIT_OK, line)
     if dry_run:
         payload["dry_run"] = True
         payload["would_write"] = []
@@ -343,7 +338,7 @@ def cmd_setup(args: Any) -> int:
         line = f"ASK: {payload['ask']}"
     else:
         line = f"{payload['status']}: " + "; ".join(payload.get("problems") or [])
-    return _payload(args.json, payload, code, line)
+    return console.emit_payload(args.json, payload, code, line)
 
 
 def cmd_verify(args: Any) -> int:
@@ -360,7 +355,7 @@ def cmd_verify(args: Any) -> int:
             "problems": [],
         }
         line = f"verified: bank {payload['bank_id']} at {payload['agents_file']}:{payload['bank_line']}"
-        return _payload(args.json, verified, console.EXIT_OK, line)
+        return console.emit_payload(args.json, verified, console.EXIT_OK, line)
     failed = {
         "ok": False,
         "status": "not_verified",
@@ -370,7 +365,7 @@ def cmd_verify(args: Any) -> int:
         "problems": payload.get("problems") or [payload["status"]],
         "next": payload.get("next") or [],
     }
-    return _payload(
+    return console.emit_payload(
         args.json,
         failed,
         console.EXIT_DIFF,

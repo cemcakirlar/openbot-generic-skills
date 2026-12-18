@@ -153,7 +153,7 @@ def _missing_clone_option(
     path = repo_path or GENERIC_REPO_PATH
     if repo_url:
         return (
-            f"if the repository folder is missing, run: git clone {repo_url} {path}; "
+            f"if the repository folder is missing, run: git clone -- {_quote(repo_url)} {_quote(path)}; "
             f"then inside it run: {install_cmd}"
         )
     return (

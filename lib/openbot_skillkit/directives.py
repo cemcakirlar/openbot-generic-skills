@@ -17,7 +17,6 @@ from typing import Any
 OPENING_FENCE_RE = re.compile(r"\A---[ \t]*\n")
 CLOSING_FENCE_RE = re.compile(r"\n---[ \t]*(?:\n|\Z)")
 FRONTMATTER_KV_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*\s*:")
-NUMERIC_PREFIX_RE = re.compile(r"^(\d+)")
 PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z0-9_]+)\s*\}\}")
 REQUIRED_FRONTMATTER_KEYS = ("enabled",)
 DEFAULT_TEMPLATE_VARS = ("agent_slug", "agent_name", "agent_id", "host")
@@ -27,13 +26,6 @@ DEFAULT_SKILL_ORDER = 50
 
 class DirectiveError(RuntimeError):
     """Invalid directive frontmatter, template placeholder, or skill directory."""
-
-
-def fragment_sort_key(path: pathlib.Path) -> tuple[int, int, str]:
-    match = NUMERIC_PREFIX_RE.match(path.name)
-    if match:
-        return (0, int(match.group(1)), path.name)
-    return (1, 0, path.name)
 
 
 def parse_bool(val: str, *, key: str = "enabled") -> bool:
@@ -175,7 +167,7 @@ def list_fragment_files(folder: pathlib.Path) -> list[pathlib.Path]:
     if not folder.is_dir():
         raise DirectiveError(f"{folder} is not a directory")
     found: list[pathlib.Path] = []
-    for path in sorted(folder.iterdir(), key=fragment_sort_key):
+    for path in sorted(folder.iterdir(), key=lambda p: p.name):
         if path.name.startswith((".", "_", "-")):
             continue
         if path.is_symlink():
