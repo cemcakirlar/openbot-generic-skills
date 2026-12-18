@@ -272,20 +272,26 @@ def account_name(display: str) -> str:
     return slug
 
 
-def names_for(name: str, slug_override: str | None = None, server_override: str | None = None) -> tuple[str, str, str]:
+def _normalize_display_and_slug(name: str) -> tuple[str, str]:
     display = " ".join(str(name).split())
     if not display:
         raise ValueError("--name is empty")
-    if len(slugify(display)) < 6:
-        display += pad_tail(len(slugify(display)))
+    raw_slug = slugify(display)
+    if not raw_slug:
+        raise ValueError(f"'{display}' has no letters or digits to build an app name from")
+    if len(raw_slug) < 6:
+        display += pad_tail(len(raw_slug))
     if len(display) > 32:
         raise ValueError(f"'{display}' is {len(display)} characters; max is 32")
     folded_slug = slugify(display)
     if len(folded_slug) > 32:
         raise ValueError(f"'{display}' becomes a {len(folded_slug)}-character server name; max is 32")
+    return display, folded_slug
+
+
+def names_for(name: str, slug_override: str | None = None, server_override: str | None = None) -> tuple[str, str, str]:
+    display, folded_slug = _normalize_display_and_slug(name)
     slug = slug_override or folded_slug
-    if not slug:
-        raise ValueError(f"'{display}' has no letters or digits to build an app name from")
     server = server_override or account_name(display)
     if not 6 <= len(server) <= 32:
         raise ValueError(f"server name '{server}' must be 6 to 32 characters")
@@ -375,9 +381,10 @@ def apply_display_name(
     display: str,
     timeout: float,
     work_dir: str,
-) -> str:
+) -> tuple[str, list[tuple[str, str]]]:
+    cleanup_warnings: list[tuple[str, str]] = []
     try:
-        return ops.run_script(
+        output = ops.run_script(
             api,
             container_id,
             compose_id,
@@ -388,14 +395,19 @@ def apply_display_name(
             timeout=timeout,
         )
     finally:
-        ops.blank_helpers(api, container_id, work_dir)
+        cleanup_warnings = ops.blank_helpers(api, container_id, work_dir)
+    return output, cleanup_warnings
 
 
 def _target_slug(name: str | None, slug: str | None) -> str | None:
     if slug:
         return slug.strip()
     if name:
-        return slugify(name)
+        try:
+            _, folded_slug = _normalize_display_and_slug(name)
+            return folded_slug
+        except ValueError:
+            return slugify(name) or None
     return None
 
 
@@ -866,6 +878,7 @@ def cmd_register(args: Any) -> int:
     container_id = str(container["containerId"])
     compose_id = str(compose["composeId"])
 
+    cleanup_warnings: list[tuple[str, str]] = []
     try:
         ops.write_file(api, container_id, helper["claim"], claim)
         try:
@@ -880,7 +893,7 @@ def cmd_register(args: Any) -> int:
                 timeout=args.timeout,
             )
         finally:
-            ops.blank_helpers(api, container_id, work_dir)
+            cleanup_warnings = ops.blank_helpers(api, container_id, work_dir)
     except (net.NetError, TimeoutError) as exc:
         return _emit_error(args.json, "register_failed", str(exc))
 
@@ -890,14 +903,15 @@ def cmd_register(args: Any) -> int:
     renamed_applied = False
     if display and display != default_server:
         try:
-            renamed = apply_display_name(api, container_id, compose_id, service_name, display, args.timeout, work_dir)
+            renamed, rename_cleanup = apply_display_name(api, container_id, compose_id, service_name, display, args.timeout, work_dir)
+            cleanup_warnings.extend(rename_cleanup)
         except (net.NetError, TimeoutError) as exc:
             return _emit_error(args.json, "rename_failed", str(exc))
         if not shows_name(renamed, display):
             return _emit_error(args.json, "rename_failed", f"signed in, but display name stayed '{default_server}'")
         renamed_applied = True
 
-    result = {
+    result: dict[str, Any] = {
         "ok": True,
         "status": "registered",
         "composeId": compose_id,
@@ -905,6 +919,8 @@ def cmd_register(args: Any) -> int:
         "account_name": default_server,
         "display_name": display if renamed_applied else default_server,
     }
+    if cleanup_warnings:
+        result["warnings"] = [f"could not clear {path}: {err}" for path, err in cleanup_warnings]
     console.emit(args.json, result, f"registered '{result['display_name']}' on {compose.get('appName')}")
     return console.EXIT_OK
 
@@ -933,6 +949,7 @@ def cmd_host_status(args: Any) -> int:
     work_dir = cfg["container_work_dir"]
     container_id = str(container["containerId"])
     compose_id = str(compose["composeId"])
+    cleanup_warnings: list[tuple[str, str]] = []
     try:
         try:
             output = ops.run_script(
@@ -945,14 +962,22 @@ def cmd_host_status(args: Any) -> int:
                 timeout=args.timeout,
             )
         finally:
-            ops.blank_helpers(api, container_id, work_dir)
+            cleanup_warnings = ops.blank_helpers(api, container_id, work_dir)
     except (net.NetError, TimeoutError) as exc:
         return _emit_error(args.json, "status_failed", str(exc))
 
     cleaned = output.replace("== done ==", "").strip()
+    payload: dict[str, Any] = {
+        "ok": True,
+        "composeId": compose_id,
+        "appName": compose.get("appName"),
+        "output": cleaned,
+    }
+    if cleanup_warnings:
+        payload["warnings"] = [f"could not clear {path}: {err}" for path, err in cleanup_warnings]
     console.emit(
         args.json,
-        {"ok": True, "composeId": compose_id, "appName": compose.get("appName"), "output": cleaned},
+        payload,
         cleaned,
     )
     return console.EXIT_OK
@@ -967,16 +992,21 @@ def cmd_rename(args: Any) -> int:
     except skill_config.ConfigMissing as exc:
         return _ask(args.json, "setup_needed", str(exc))
 
+    slug = str(args.slug).strip() if args.slug else None
+    compose_id = str(args.compose_id).strip() if args.compose_id else None
+    if not slug and not compose_id:
+        return _emit_error(args.json, "invalid_args", "give --slug or --compose-id to identify the target host")
+
     try:
-        display, slug, _ = names_for(args.name, args.slug)
+        display, _ = _normalize_display_and_slug(args.name)
     except ValueError as exc:
         return _emit_error(args.json, "invalid_name", str(exc))
 
     if args.dry_run:
         console.emit(
             args.json,
-            {"ok": True, "dry_run": True, "slug": slug, "composeId": args.compose_id, "display_name": display},
-            f"dry run: would set display name '{display}' on '{slug or args.compose_id}'",
+            {"ok": True, "dry_run": True, "slug": slug, "composeId": compose_id, "display_name": display},
+            f"dry run: would set display name '{display}' on '{slug or compose_id}'",
         )
         return console.EXIT_OK
 
@@ -986,7 +1016,7 @@ def cmd_rename(args: Any) -> int:
         return _ask(args.json, "api_key_needed", str(exc))
 
     try:
-        compose, container = resolve_target(api, cfg, slug, args.compose_id)
+        compose, container = resolve_target(api, cfg, slug, compose_id)
     except (net.NetError, DokployResolutionError, ValueError) as exc:
         return _emit_error(args.json, "target_error", str(exc))
 
@@ -996,7 +1026,7 @@ def cmd_rename(args: Any) -> int:
     service_name = args.service_name or cfg["service_name"]
     work_dir = cfg["container_work_dir"]
     try:
-        output = apply_display_name(
+        output, cleanup_warnings = apply_display_name(
             api,
             str(container["containerId"]),
             str(compose["composeId"]),
@@ -1011,7 +1041,14 @@ def cmd_rename(args: Any) -> int:
     if not shows_name(output, display):
         return _emit_error(args.json, "rename_failed", f"host did not take display name '{display}'")
 
-    result = {"ok": True, "composeId": compose.get("composeId"), "appName": compose.get("appName"), "display_name": display}
+    result: dict[str, Any] = {
+        "ok": True,
+        "composeId": compose.get("composeId"),
+        "appName": compose.get("appName"),
+        "display_name": display,
+    }
+    if cleanup_warnings:
+        result["warnings"] = [f"could not clear {path}: {err}" for path, err in cleanup_warnings]
     console.emit(args.json, result, f"renamed '{compose.get('appName')}' to '{display}'")
     return console.EXIT_OK
 

@@ -53,6 +53,14 @@ releases for now.
   with `hindsight-setup` before `hindsight-memory`.
 
 ### Fixed
+- **Dokploy OpenBot setup fixes (`skills/dokploy-openbot-setup/`, #8, #9, #11)**:
+  require explicit `--slug` or `--compose-id` on `rename` instead of targeting
+  the new display name, apply the 6-character padding rule consistently in
+  `_target_slug()` for short `--name` lookups, and surface helper/claim
+  cleanup failures from `container_ops.blank()` as stderr and result warnings
+  without masking primary errors.
+- **AGENTS.md install order note (#10)**: include `dokploy-openbot-setup` (15)
+  in the dependency-order list.
 - **Vault lookup (`lib/openbot_skillkit/env.py`, #4, #7)**: resolve OpenBot
   `userData` vault paths across macOS (`~/Library/Application Support/OpenBot`),
   Windows (`%APPDATA%/OpenBot`), and Linux (`$XDG_CONFIG_HOME/OpenBot` or

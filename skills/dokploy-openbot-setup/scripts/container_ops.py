@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import posixpath
 import shlex
+import sys
 import time
 from typing import Any, Sequence
 
@@ -89,34 +90,46 @@ def file_exists(api: Any, container_id: str, path: str) -> bool:
         return False
 
 
-def delete_file(api: Any, container_id: str, path: str) -> bool:
-    """Delete a file inside a running container (best effort)."""
+def _delete_file_with_error(api: Any, container_id: str, path: str) -> Exception | None:
     try:
         api.post(
             "docker.deleteContainerFile",
             {"containerId": container_id, "path": path},
         )
-        return True
-    except net.NetError:
-        return False
-    except Exception:
-        return False
+        return None
+    except Exception as exc:
+        return exc
 
 
-def blank(api: Any, container_id: str, paths: Sequence[str]) -> None:
-    """Remove helper files, or blank them if deletion fails."""
+def delete_file(api: Any, container_id: str, path: str) -> bool:
+    """Delete a file inside a running container (best effort)."""
+    return _delete_file_with_error(api, container_id, path) is None
+
+
+def blank(api: Any, container_id: str, paths: Sequence[str]) -> list[tuple[str, str]]:
+    """Remove helper files, or blank them if deletion fails.
+
+    Never raises so ``finally`` cleanup cannot mask a primary error. Returns
+    ``[(path, error), ...]`` for any path where both delete and blank failed.
+    """
+    failures: list[tuple[str, str]] = []
     for path in paths:
-        if delete_file(api, container_id, path):
+        delete_err = _delete_file_with_error(api, container_id, path)
+        if delete_err is None:
             continue
         try:
             write_file(api, container_id, path, "")
-        except Exception:
-            pass
+            continue
+        except Exception as write_err:
+            detail = f"delete: {delete_err}; blank: {write_err}"
+            failures.append((path, detail))
+            print(f"warning: could not clear {path}: {detail}", file=sys.stderr)
+    return failures
 
 
-def blank_helpers(api: Any, container_id: str, work_dir: str) -> None:
+def blank_helpers(api: Any, container_id: str, work_dir: str) -> list[tuple[str, str]]:
     paths = helper_paths(work_dir)
-    blank(api, container_id, (paths["claim"], paths["run"], paths["out"]))
+    return blank(api, container_id, (paths["claim"], paths["run"], paths["out"]))
 
 
 def _create_schedule(

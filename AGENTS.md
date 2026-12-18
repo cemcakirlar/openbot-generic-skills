@@ -304,7 +304,7 @@ python3 bootstrap.py selftest
   library, and set an integer `order` in `SKILL.md` frontmatter for the
   recommended install order. The repository catalog discovers them
   automatically. Keep the order dependency-based: `dokploy-panel-access` 10,
-  `hindsight-setup` 20, `hindsight-memory` 30, `hindsight-value-check` 40;
-  never renumber alphabetically. Pyrefly diagnostics are disabled
+  `dokploy-openbot-setup` 15, `hindsight-setup` 20, `hindsight-memory` 30,
+  `hindsight-value-check` 40; never renumber alphabetically. Pyrefly diagnostics are disabled
   repository-wide by `pyrefly.toml`, so no per-skill search-path entries are
   needed.

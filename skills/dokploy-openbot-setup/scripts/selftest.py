@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import contextlib
+import io
 import json
 import os
 import pathlib
@@ -514,10 +516,25 @@ class SkillSelftest(unittest.TestCase):
         self.assertIn("Ayşe Test", json.loads(hst.stdout)["output"])
         self.assertEqual(self.state.container_files, {})
 
-        # Rename.
+        # Rename without --slug or --compose-id must fail without calling panel.
+        calls_before = len(self.state.calls)
+        bad_ren = self._run("rename", "--name", "Yeni İsim", "--json")
+        self.assertEqual(bad_ren.returncode, 1, bad_ren.stdout + bad_ren.stderr)
+        self.assertEqual(json.loads(bad_ren.stdout)["status"], "invalid_args")
+        self.assertEqual(len(self.state.calls), calls_before)
+
+        # Rename with explicit --slug and via --compose-id.
+        dry_ren = self._run("rename", "--name", "Yeni İsim", "--slug", "ayse-test", "--dry-run", "--json")
+        self.assertEqual(dry_ren.returncode, 0)
+        self.assertEqual(json.loads(dry_ren.stdout)["slug"], "ayse-test")
+
         ren = self._run("rename", "--name", "Yeni İsim", "--slug", "ayse-test", "--json")
         self.assertEqual(ren.returncode, 0, ren.stdout + ren.stderr)
         self.assertEqual(self.state.current_display_name, "Yeni İsim")
+
+        ren2 = self._run("rename", "--name", "Tekrar İsim", "--compose-id", compose_id, "--json")
+        self.assertEqual(ren2.returncode, 0, ren2.stdout + ren2.stderr)
+        self.assertEqual(self.state.current_display_name, "Tekrar İsim")
 
         # Delete dry-run then real delete with volumes.
         dry_del = self._run("delete", "--slug", "ayse-test", "--delete-volumes", "--dry-run", "--json")
@@ -556,6 +573,70 @@ class SkillSelftest(unittest.TestCase):
         self.assertTrue(skill_mod.registration_state(good, "demo-host"))
         bad = "== before ==\nServer: signed out\nlogin exit=0\n== after ==\nServer: signed out\n"
         self.assertFalse(skill_mod.registration_state(bad, "demo-host"))
+
+    def test_short_name_target_slug_and_lifecycle(self) -> None:
+        for sample in ("Test", "Ab", "Ayşe", "a---"):
+            _, expected_slug, _ = skill_mod.names_for(sample)
+            self.assertEqual(skill_mod._target_slug(sample, None), expected_slug)
+        self.assertIsNone(skill_mod._target_slug("!!!", None))
+
+        self._setup_ready()
+        created = self._run(
+            "create",
+            "--name",
+            "Test",
+            "--compose-path",
+            "./hosts/test01/docker/docker-compose.yml",
+            "--poll-interval",
+            "0.01",
+            "--json",
+        )
+        self.assertEqual(created.returncode, 0, created.stdout + created.stderr)
+        self.assertEqual(json.loads(created.stdout)["name"], "test01")
+
+        self.assertEqual(self._run("status", "--name", "Test", "--json").returncode, 0)
+        self.assertEqual(self._run("verify", "--name", "Test", "--json").returncode, 0)
+        self.assertEqual(self._run("host-status", "--name", "Test", "--json").returncode, 0)
+        deleted = self._run("delete", "--name", "Test", "--delete-volumes", "--poll-interval", "0.01", "--json")
+        self.assertEqual(deleted.returncode, 0, deleted.stdout + deleted.stderr)
+
+    def test_blank_cleanup_warnings_and_fallback(self) -> None:
+        class FailingBothApi:
+            def post(self, endpoint: str, payload: dict[str, Any]) -> Any:
+                if endpoint == "docker.deleteContainerFile":
+                    raise RuntimeError("delete denied")
+                if endpoint == "docker.writeContainerFile":
+                    raise RuntimeError("write denied")
+                raise AssertionError(endpoint)
+
+        stderr_buf = io.StringIO()
+        with contextlib.redirect_stderr(stderr_buf):
+            failures = ops.blank(FailingBothApi(), "cid-1", ("/work/claim", "/work/out"))
+        self.assertEqual(len(failures), 2)
+        self.assertIn("/work/claim", failures[0][0])
+        self.assertIn("delete denied", failures[0][1])
+        self.assertIn("write denied", failures[0][1])
+        self.assertIn("warning: could not clear /work/claim", stderr_buf.getvalue())
+
+        class FallbackWriteApi:
+            def __init__(self) -> None:
+                self.written: list[tuple[str, str]] = []
+
+            def post(self, endpoint: str, payload: dict[str, Any]) -> Any:
+                if endpoint == "docker.deleteContainerFile":
+                    raise RuntimeError("delete denied")
+                if endpoint == "docker.writeContainerFile":
+                    self.written.append((payload["path"], payload["content"]))
+                    return {"ok": True}
+                raise AssertionError(endpoint)
+
+        fb = FallbackWriteApi()
+        stderr_buf2 = io.StringIO()
+        with contextlib.redirect_stderr(stderr_buf2):
+            failures2 = ops.blank(fb, "cid-1", ("/work/claim",))
+        self.assertEqual(failures2, [])
+        self.assertEqual(fb.written, [("/work/claim", "")])
+        self.assertEqual(stderr_buf2.getvalue(), "")
 
 
 if __name__ == "__main__":

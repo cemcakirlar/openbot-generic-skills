@@ -41,7 +41,7 @@ use `python scripts/skill.py <command>`).
 | `create --name DISPLAY --compose-path PATH [...] [--dry-run] [--json]` | action | Create a Dokploy compose app from the template repo, reconcile git fields, and deploy (unless `--no-deploy`). |
 | `register [--name DISPLAY \| --slug SLUG \| --compose-id ID] --claim-stdin [--dry-run] [--json]` | action | Spend a one-time claim from stdin inside the running container and apply display name. |
 | `host-status [--name NAME \| --slug SLUG \| --compose-id ID] [--json]` | query | Run `openbot status` inside the host container and print the result. |
-| `rename --name DISPLAY [--slug SLUG \| --compose-id ID] [--dry-run] [--json]` | action | Change the account display name (`openbot name`) without redeploying. |
+| `rename --name DISPLAY (--slug SLUG \| --compose-id ID) [--dry-run] [--json]` | action | Change the account display name (`openbot name`) without redeploying. |
 | `delete [--name NAME \| --slug SLUG \| --compose-id ID] [--delete-volumes] [--dry-run] [--json]` | action | Remove the Dokploy compose app (and volumes when `--delete-volumes` is passed) and verify removal. |
 | `verify [--name NAME \| --slug SLUG \| --compose-id ID] [--json]` | query | Re-read panel connectivity (and target compose/container state when given). Exit `0` verified, `3` mismatch. |
 | `uninstall [--dry-run \| --yes] [--json]` | action | Dry run lists this skill's data folder; `--yes` removes only `<Shared>/openbot-config/skills/dokploy-openbot-setup/`. |
