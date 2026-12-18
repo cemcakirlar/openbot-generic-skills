@@ -1,0 +1,58 @@
+# Changelog
+
+All notable changes to `openbot-generic-skills` are documented in this file.
+
+The repository tracks component versions directly in source (`bootstrap.py`
+`VERSION`, `lib/openbot_skillkit/__init__.py` `__version__` / `SKILLKIT_API`,
+and each skill's `scripts/skill.py` `VERSION`) without git tags or GitHub
+releases for now.
+
+## [Unreleased]
+
+### Added
+- **Shared library (`openbot_skillkit` `1.1.1`, `SKILLKIT_API = 1`)**: stdlib-only,
+  cross-platform (Linux, macOS, Windows) modules for shared paths, atomic UTF-8
+  file I/O, console/JSON output, config and manifest management, env/vault key
+  lookup, setup protocol, deterministic decision gates, scratch folders,
+  redirect-refusing HTTP/JSON client, read-only SQLite, safe per-skill
+  uninstall, and host shared-copy installation.
+- **Repository entry point (`bootstrap.py` `1.1.3`)**: skill-contract CLI
+  (`describe`, `setup`, `status`, `gate`, `doctor`, `catalog`, `install-guide`,
+  `refresh-guide`, `verify`, `uninstall`, `selftest`) and runtime library
+  resolution with non-automatic `ASK:` recovery options.
+- **Genericness & portability gate (`doctor.py`)**: read-only working-tree scan
+  and fixture suite (`tests/doctor.fixtures`) blocking concrete repository URLs,
+  emails, absolute host paths, OS-only snippets, secrets, private addresses,
+  OpenBot identifiers, and leaked host config values.
+- **Pilot & Hindsight skills**:
+  - `dokploy-panel-access` (`2.0.0`, `order: 10`)
+  - `hindsight-setup` (`1.0.0`, `order: 20`)
+  - `hindsight-memory` (`1.0.0`, `order: 30`)
+  - `hindsight-value-check` (`1.0.0`, `order: 40`)
+- **CI (`.github/workflows/ci.yml`)**: manual `workflow_dispatch` running
+  `python bootstrap.py selftest` across `ubuntu-latest`, `windows-latest`, and
+  `macos-latest`.
+
+### Changed
+- Require OpenBot local skill tools (`create_skill`, `revise_skill`,
+  `install_local_skill`, `uninstall_skill`) and `refresh-guide` flow instead of
+  manual file copies into `.agents/skills/` or `.claude/skills/`.
+- Move host-specific `repo_url` and `repo_path` out of repository source into
+  `<Shared>/openbot-config/skills/openbot-generic-skills/config.json`.
+- Report skill catalog and install-state inventory as Markdown tables, ordered
+  with `hindsight-setup` before `hindsight-memory`.
+
+### Fixed
+- **Vault lookup (`lib/openbot_skillkit/env.py`, #4)**: resolve OpenBot
+  `userData` vault paths across macOS (`~/Library/Application Support/OpenBot`),
+  Windows (`%APPDATA%/OpenBot`), and Linux (`$XDG_CONFIG_HOME/OpenBot` or
+  `~/.config/OpenBot`) instead of hardcoding `~/.config/OpenBot`.
+- **Workspace root detection (`bootstrap.py`, #1)**: ignore `$HOME` and
+  ancestor `.agents`/`.claude` directories outside an OpenBot workspace so
+  `repo_path` falls back cleanly to `developer/openbot-generic-skills`.
+- **HTTP error stream cleanup (`lib/openbot_skillkit/net.py`, #2)**: close
+  `HTTPError` response streams before raising `HttpError` to eliminate Python
+  3.14 `ResourceWarning`s.
+- **CI & docs (#3)**: run `bootstrap.py selftest` in CI so all skills are
+  tested automatically, and fix a wording typo in
+  `skills/dokploy-panel-access/SKILL.md`.
