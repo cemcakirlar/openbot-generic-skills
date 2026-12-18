@@ -61,8 +61,7 @@ Config lives at `<Shared>/openbot-config/skills/fleet-sync/config.json` beside
 - `fleet_repo_url`: optional remote URL of `openbot-fleet` for reference.
 - `host`: host slug in `openbot-fleet` (letters, digits, hyphens; `2..31` chars;
   probed deterministically by `openbot_skillkit.paths.detect_server_name()`
-  from `<openbot_config>/openbot-team-server-v2.json`, `<Shared>/openbot-hosts/hosts/*/host.json`,
-  or hostname when unset).
+  from `<openbot_config>/openbot-team-server-v2.json` or hostname when unset).
 - `agents_root`: OpenBot `Agents` folder on this host (probed from `<Shared>`'s
   parent `Agents/` folder when unset).
 - `openbot_config`: OpenBot `userData` directory holding `openbot.db` and

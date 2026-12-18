@@ -250,47 +250,9 @@ def _team_store_server_slug(openbot_cfg: Path) -> str:
     return ""
 
 
-def _openbot_hosts_record_slug(
-    openbot_cfg: Path | None,
-    shared: str | os.PathLike[str] | None,
-) -> str:
-    if openbot_cfg is None:
-        return ""
-    try:
-        root = shared_root(shared)
-    except PathError:
-        return ""
-    hosts_dir = root / "openbot-hosts" / "hosts"
-    if not hosts_dir.is_dir():
-        return ""
-    wanted = os.path.normcase(os.path.abspath(str(openbot_cfg.expanduser())))
-    matches: list[str] = []
-    for path in sorted(hosts_dir.glob("*/host.json")):
-        if path.is_symlink():
-            continue
-        try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(doc, dict):
-            continue
-        recorded = doc.get("paths")
-        if not isinstance(recorded, dict):
-            continue
-        raw_cfg = recorded.get("openbot_config")
-        if not isinstance(raw_cfg, str) or not raw_cfg.strip():
-            continue
-        if os.path.normcase(os.path.abspath(os.path.expanduser(raw_cfg.strip()))) == wanted:
-            slug = slugify_host(str(doc.get("host") or path.parent.name))
-            if slug:
-                matches.append(slug)
-    return matches[0] if len(matches) == 1 else ""
-
-
 def detect_server_name(
     openbot_config: str | os.PathLike[str] | None = None,
     *,
-    shared_root: str | os.PathLike[str] | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> tuple[str, str]:
     """Deterministically resolve this OpenBot server's host slug and its source."""
@@ -302,10 +264,6 @@ def detect_server_name(
     team_slug = _team_store_server_slug(cfg_dir) if cfg_dir is not None else ""
     if team_slug and team_slug != "openbot":
         return team_slug, "openbot-team-server"
-
-    record_slug = _openbot_hosts_record_slug(cfg_dir, shared_root)
-    if record_slug:
-        return record_slug, "openbot-hosts"
 
     raw_host = socket.gethostname().split(".", 1)[0]
     host_slug = slugify_host(raw_host)

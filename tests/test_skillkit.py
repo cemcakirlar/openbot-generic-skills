@@ -168,7 +168,7 @@ class PathsTests(unittest.TestCase):
             slug, src = paths.detect_server_name(openbot_cfg)
         self.assertEqual((slug, src), ("home-server", "openbot-team-server"))
 
-        # Generic placeholder "OpenBot" falls back to openbot-hosts record, then hostname
+        # Generic placeholder "OpenBot" falls back to hostname
         (openbot_cfg / "openbot-team-server-v2.json").write_text(
             json.dumps(
                 {
@@ -179,21 +179,9 @@ class PathsTests(unittest.TestCase):
             ),
             encoding="utf-8",
         )
-        shared = self.tmp / "Shared"
-        rec_dir = shared / "openbot-hosts" / "hosts" / "prod-eu"
-        rec_dir.mkdir(parents=True)
-        (rec_dir / "host.json").write_text(
-            json.dumps({"host": "prod-eu", "paths": {"openbot_config": str(openbot_cfg)}}),
-            encoding="utf-8",
-        )
         with mock.patch("socket.gethostname", return_value="generic-box"):
             self.assertEqual(
-                paths.detect_server_name(openbot_cfg, shared_root=shared),
-                ("prod-eu", "openbot-hosts"),
-            )
-            (rec_dir / "host.json").unlink()
-            self.assertEqual(
-                paths.detect_server_name(openbot_cfg, shared_root=shared),
+                paths.detect_server_name(openbot_cfg),
                 ("generic-box", "hostname"),
             )
 

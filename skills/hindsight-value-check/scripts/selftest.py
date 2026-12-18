@@ -356,43 +356,6 @@ class SkillSelftest(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         self.assertEqual(self.json_out(proc)["status"], "invalid_value")
 
-    def test_setup_discovers_matching_host_record(self) -> None:
-        recorded_dir = self.tmp / "recorded-openbot"
-        recorded_dir.mkdir()
-        (recorded_dir / "openbot.db").write_bytes(b"")
-        host_file = self.shared / "openbot-hosts" / "hosts" / "demo" / "host.json"
-        host_file.parent.mkdir(parents=True)
-        host_file.write_text(
-            json.dumps(
-                {
-                    "schema": 3,
-                    "host": "demo-host",
-                    "os": "linux",
-                    "runtime": "native",
-                    "paths": {"openbot_config": str(recorded_dir)},
-                }
-            ),
-            encoding="utf-8",
-        )
-        env = dict(self.env)
-        env["OPENBOT_CONFIG_DIR"] = str(recorded_dir)
-        proc = self.run_cli(
-            "setup",
-            "--url",
-            self.base,
-            "--shared-root",
-            str(self.shared),
-            "--json",
-            env=env,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        data = self.json_out(proc)
-        self.assertEqual(data["host_record"], str(host_file))
-        self.assertTrue(data["local_sources"]["openbot_db"])
-        config_file = self.shared / "openbot-config" / "skills" / "hindsight-value-check" / "config.json"
-        saved = json.loads(config_file.read_text(encoding="utf-8"))
-        self.assertEqual(saved["host_record"], str(host_file))
-
     def test_optional_api_key_for_protected_endpoint(self) -> None:
         self.state.auth = "test-key-value"
         proc = self.run_cli(

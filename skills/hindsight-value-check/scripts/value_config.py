@@ -235,51 +235,6 @@ def find_openbot_dir(values: dict[str, Any]) -> pathlib.Path | None:
     return None
 
 
-def discover_host_record(
-    openbot_dir: pathlib.Path | None,
-    shared_root: str | os.PathLike[str] | None = None,
-) -> str:
-    """Unique host record whose openbot_config matches this OpenBot folder."""
-    if openbot_dir is None:
-        return ""
-    try:
-        home = paths.config_home(shared_root)
-    except paths.PathError:
-        return ""
-    if home.name == "openbot-config":
-        shared = home.parent
-    else:
-        env_shared = os.environ.get("OPENBOT_SHARED_DIR")
-        env_home = os.environ.get("OPENBOT_HOME")
-        if env_shared:
-            shared = pathlib.Path(env_shared).expanduser()
-        elif env_home:
-            shared = pathlib.Path(env_home).expanduser() / "Shared"
-        else:
-            shared = home
-    hosts = shared / "openbot-hosts" / "hosts"
-    if not hosts.is_dir():
-        return ""
-    wanted = str(openbot_dir.expanduser().resolve())
-    matches: list[str] = []
-    for path in sorted(hosts.glob("*/host.json")):
-        try:
-            document = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(document, dict):
-            continue
-        recorded = document.get("paths")
-        if not isinstance(recorded, dict):
-            continue
-        value = recorded.get("openbot_config")
-        if not isinstance(value, str) or not value.strip():
-            continue
-        if str(pathlib.Path(os.path.expanduser(value.strip())).resolve()) == wanted:
-            matches.append(str(path))
-    return matches[0] if len(matches) == 1 else ""
-
-
 def ensure_golden(path: pathlib.Path, banks: list[str]) -> tuple[bool, list[str], int]:
     """Add missing banks to the golden file. Return (created, added, questions)."""
     if path.is_file():

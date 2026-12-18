@@ -10,5 +10,5 @@ text, ``os.replace`` for atomic writes, guarded ``chmod`` and a Windows-safe
 directory remover.
 """
 
-__version__ = "1.3.0"
+__version__ = "1.3.1"
 SKILLKIT_API = 1

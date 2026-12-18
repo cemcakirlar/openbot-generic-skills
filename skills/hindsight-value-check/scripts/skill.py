@@ -151,12 +151,6 @@ def cmd_setup(args: Any) -> int:
                 f"error: host record not found at {record_path}",
             )
         values["host_record"] = str(record_path)
-    elif not values.get("host_record"):
-        discovered = vc.discover_host_record(
-            vc.find_openbot_dir(values), args.shared_root
-        )
-        if discovered:
-            values["host_record"] = discovered
 
     if args.api_key_env is not None:
         problem = vc.validate_api_key_env(args.api_key_env)

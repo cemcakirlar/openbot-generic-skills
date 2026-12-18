@@ -68,8 +68,7 @@ python3 scripts/skill.py setup --shared-root <Shared path>
 default `http://hindsight:8888`. It normalises the address (single-label service
 names such as Docker service names are allowed, as are ordinary hostnames and
 HTTPS endpoints), checks `/health`, reads the bank list, records `host_record`
-when `--host-record PATH` is given or exactly one host record in
-`<Shared>/openbot-hosts/hosts/*/host.json` names the same OpenBot folder, saves
+when `--host-record PATH` is given, saves
 the config, notes which local session sources are present, creates the golden
 question file with one empty entry per bank, and writes the ownership manifest.
 When the server cannot be reached it prints one `ASK:` line and exits `2`; ask

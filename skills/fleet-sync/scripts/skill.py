@@ -446,9 +446,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
     if probed_config := paths.probe_openbot_config():
         setup_defaults["openbot_config"] = probed_config
     effective_cfg_dir = args.openbot_config or setup_defaults.get("openbot_config") or None
-    probed_host, host_source = paths.detect_server_name(
-        effective_cfg_dir, shared_root=args.shared_root
-    )
+    probed_host, host_source = paths.detect_server_name(effective_cfg_dir)
     if probed_host:
         setup_defaults["host"] = probed_host
 

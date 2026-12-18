@@ -49,10 +49,8 @@ def require_agent_slug(slug: str) -> str:
 
 def default_host_slug(
     openbot_config: str | os.PathLike[str] | None = None,
-    *,
-    shared_root: str | os.PathLike[str] | None = None,
 ) -> str:
-    slug, _ = skill_paths.detect_server_name(openbot_config, shared_root=shared_root)
+    slug, _ = skill_paths.detect_server_name(openbot_config)
     return slug
 
 

@@ -10,12 +10,12 @@ releases for now.
 ## [Unreleased]
 
 ### Added
-- **Shared library (`openbot_skillkit` `1.3.0`, `SKILLKIT_API = 1`)**: stdlib-only,
+- **Shared library (`openbot_skillkit` `1.3.1`, `SKILLKIT_API = 1`)**: stdlib-only,
   cross-platform (Linux, macOS, Windows) modules for shared paths (including
   `openbot_user_data_dirs`, `detect_openbot_config`, `slugify_host`, `slugify`,
   `default_os_name`, `detect_runtime`, `probe_openbot_config`,
   `probe_agents_root`, and `detect_server_name` from
-  `openbot-team-server-v2.json` / `openbot-hosts` / hostname), directive
+  `openbot-team-server-v2.json` / hostname), directive
   frontmatter/template/skill-lock helpers (`directives`), secret detection and
   redaction (`security`), safe Git operations (`git_ops`), OpenBot loopback
   Local Scripts API and read-only `projection_agents` helpers
@@ -79,6 +79,11 @@ releases for now.
   by `hindsight-value-check/scripts/audit.py`), split `load_live_agents`,
   aligned `probe_openbot_config`'s `platform_name` parameter, and moved
   `_payload`/`_invalid` to `console` (`emit_payload`/`emit_invalid`).
+- **Remove `openbot-hosts` coupling (`openbot_skillkit` `1.3.1`)**: removed
+  automatic `<Shared>/openbot-hosts/hosts/*/host.json` lookups from
+  `paths.detect_server_name()` (along with its unused `shared_root` parameter)
+  and `hindsight-value-check` (`discover_host_record`; explicit
+  `--host-record PATH` remains supported).
 - **Skill-injected directives (`openbot_skillkit.directives`, `fleet-sync` `2.1.0`,
   `hindsight-memory` `1.1.1`)**: add separate `fleet-sync sync-skills
   [--agent] [--prune] [--commit] [--dry-run]` command that reads each live
