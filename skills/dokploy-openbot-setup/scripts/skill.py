@@ -55,7 +55,6 @@ from openbot_skillkit import (  # noqa: E402
 from openbot_skillkit.integrations.dokploy import (  # noqa: E402
     DokployResolutionError,
     api_from_config,
-    compose_names,
     find_compose,
     resolve_environment,
     resolve_project,
@@ -65,7 +64,7 @@ from openbot_skillkit.integrations.dokploy import (  # noqa: E402
 import container_ops as ops  # noqa: E402
 
 SLUG = "dokploy-openbot-setup"
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 DEFAULT_BASE_IMAGE = "ghcr.io/nightly-labs/openbot:latest"
 DOCKER_TEMPLATES_DIR = SCRIPTS_DIR.parent / "templates" / "docker"
 DOCKER_TEMPLATE_FILES = ("docker-compose.yml", "Dockerfile")
@@ -743,14 +742,39 @@ def cmd_create(args: Any) -> int:
         project = resolve_project(api, project_name)
         environment = resolve_environment(project, env_name)
         provider = resolve_provider(api, provider_name)
-        if name in compose_names(project):
-            return _emit_error(args.json, "already_exists", f"'{name}' already exists in project '{project.get('name')}'")
+        target_app_name = f"openbot-{name}"
+        existing = find_compose(project, name)
+        if existing is not None:
+            existing_label = str(existing.get("name") or name)
+            return _emit_error(
+                args.json,
+                "already_exists",
+                f"'{name}' conflicts with existing compose '{existing_label}' in project '{project.get('name')}'",
+            )
+        for environment_doc in project.get("environments") or []:
+            for compose_doc in environment_doc.get("compose") or []:
+                if str(compose_doc.get("appName") or "").strip().lower() == target_app_name:
+                    return _emit_error(
+                        args.json,
+                        "already_exists",
+                        f"appName '{target_app_name}' is already used by compose '{compose_doc.get('name')}' in project '{project.get('name')}'",
+                    )
+        existing_container = ops.find_container(api, target_app_name)
+        if existing_container is not None:
+            container_name = str(
+                existing_container.get("name") or existing_container.get("containerId") or target_app_name
+            )
+            return _emit_error(
+                args.json,
+                "container_exists",
+                f"container '{container_name}' already matches '{target_app_name}'; aborting before compose.create",
+            )
 
         payload = dict(template)
         payload.update(
             {
                 "name": name,
-                "appName": f"openbot-{name}",
+                "appName": target_app_name,
                 "environmentId": environment["environmentId"],
                 "githubId": provider["githubId"],
                 "env": "",

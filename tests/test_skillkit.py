@@ -900,7 +900,11 @@ class NetTests(unittest.TestCase):
                                     "environmentId": "e2",
                                     "name": "production",
                                     "isDefault": True,
-                                    "compose": [{"composeId": "c1", "name": "host-one"}],
+                                    "compose": [
+                                        {"composeId": "c1", "name": "host-one"},
+                                        {"composeId": "c2", "name": "Kızlar"},
+                                        {"composeId": "c3", "name": "İstanbul Şğçöü"},
+                                    ],
                                 },
                             ],
                         }
@@ -916,7 +920,12 @@ class NetTests(unittest.TestCase):
         self.assertEqual(dokploy_mod.resolve_environment(project, "staging")["environmentId"], "e1")
         self.assertEqual(dokploy_mod.resolve_provider(fake)["githubId"], "gh-1")
         self.assertEqual(dokploy_mod.find_compose(project, "HOST-ONE")["composeId"], "c1")
-        self.assertEqual(dokploy_mod.compose_names(project), ["host-one"])
+        self.assertEqual(dokploy_mod.find_compose(project, "kizlar")["composeId"], "c2")
+        self.assertEqual(dokploy_mod.find_compose(project, "istanbul-sgcou")["composeId"], "c3")
+        self.assertEqual(
+            dokploy_mod.compose_names(project),
+            ["host-one", "kizlar", "istanbul-sgcou"],
+        )
         with self.assertRaises(dokploy_mod.DokployResolutionError):
             dokploy_mod.resolve_project(fake, "missing")
 
@@ -1414,7 +1423,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("| # | Skill | Version | Install state | Description |", proc.stdout)
         self.assertIn("| 1 | dokploy-panel-access | 2.0.0 | installed, behind/differs from repo (refresh to update)", proc.stdout)
-        self.assertIn("| 2 | dokploy-openbot-setup | 1.1.0 | not installed |", proc.stdout)
+        self.assertIn("| 2 | dokploy-openbot-setup | 1.1.1 | not installed |", proc.stdout)
         self.assertIn("| 3 | hindsight-setup | 1.0.0 | not installed |", proc.stdout)
         self.assertIn("| 4 | hindsight-memory | 1.1.1 | not installed |", proc.stdout)
         self.assertIn("| 5 | hindsight-value-check | 1.0.0 | not installed |", proc.stdout)
@@ -1454,7 +1463,7 @@ class InstallTests(unittest.TestCase):
         self.assertIn("skill install method: OpenBot local skill tools only", proc.stdout)
         self.assertIn("| # | Skill | Version | Description |", proc.stdout)
         self.assertIn("| 1 | dokploy-panel-access | 2.0.0 |", proc.stdout)
-        self.assertIn("| 2 | dokploy-openbot-setup | 1.1.0 |", proc.stdout)
+        self.assertIn("| 2 | dokploy-openbot-setup | 1.1.1 |", proc.stdout)
         self.assertIn("| 3 | hindsight-setup | 1.0.0 |", proc.stdout)
         self.assertIn("| 4 | hindsight-memory | 1.1.1 |", proc.stdout)
         self.assertIn("| 5 | hindsight-value-check | 1.0.0 |", proc.stdout)

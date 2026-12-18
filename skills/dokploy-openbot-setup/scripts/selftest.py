@@ -750,6 +750,72 @@ class SkillSelftest(unittest.TestCase):
         self.assertEqual(bad_img.returncode, 1)
         self.assertEqual(json.loads(bad_img.stdout)["status"], "invalid_base_image")
 
+    def test_create_detects_turkish_unicode_and_container_collisions(self) -> None:
+        self._setup_ready()
+        # Case 1: existing Turkish-named compose "Kızlar" blocks "Kızlar" (slug "kizlar")
+        self.state.projects[0]["environments"][0]["compose"].append(
+            {
+                "composeId": "cid-kizlar-legacy",
+                "name": "Kızlar",
+                "appName": "open-bot-main-openbot-wki261",
+                "composeStatus": "done",
+            }
+        )
+        # Case 2: legacy running container already occupies openbot-legacyhost
+        self.state.containers["openbot-legacyhost"] = [
+            {
+                "containerId": "legacy-cid-1",
+                "name": "openbot-legacyhost",
+                "state": "running",
+            }
+        ]
+        create_calls_before = sum(1 for method, ep in self.state.calls if method == "POST" and ep == "compose.create")
+
+        res_turkish = self._run(
+            "create",
+            "--name",
+            "Kızlar",
+            "--compose-path",
+            "./hosts/kizlar/docker/docker-compose.yml",
+            "--json",
+        )
+        self.assertEqual(res_turkish.returncode, 1, res_turkish.stdout + res_turkish.stderr)
+        self.assertEqual(json.loads(res_turkish.stdout)["status"], "already_exists")
+
+        res_container = self._run(
+            "create",
+            "--name",
+            "legacyhost",
+            "--compose-path",
+            "./hosts/legacyhost/docker/docker-compose.yml",
+            "--json",
+        )
+        self.assertEqual(res_container.returncode, 1, res_container.stdout + res_container.stderr)
+        self.assertEqual(json.loads(res_container.stdout)["status"], "container_exists")
+
+        # Case 3: existing compose occupying target appName even with different display name
+        self.state.projects[0]["environments"][0]["compose"].append(
+            {
+                "composeId": "cid-appname-legacy",
+                "name": "Old Display",
+                "appName": "openbot-apphost",
+                "composeStatus": "done",
+            }
+        )
+        res_appname = self._run(
+            "create",
+            "--name",
+            "apphost",
+            "--compose-path",
+            "./hosts/apphost/docker/docker-compose.yml",
+            "--json",
+        )
+        self.assertEqual(res_appname.returncode, 1, res_appname.stdout + res_appname.stderr)
+        self.assertEqual(json.loads(res_appname.stdout)["status"], "already_exists")
+
+        create_calls_after = sum(1 for method, ep in self.state.calls if method == "POST" and ep == "compose.create")
+        self.assertEqual(create_calls_after, create_calls_before)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

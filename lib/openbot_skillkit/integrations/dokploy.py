@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .. import env, net
+from .. import env, net, paths
 
 USER_AGENT = "openbot-dokploy-panel-access/2.0"
 ENDPOINT_RE = re.compile(r"^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+$")
@@ -112,18 +112,23 @@ def resolve_provider(api: Api, wanted: str | None = None) -> dict[str, Any]:
     raise DokployResolutionError(f"several GitHub providers, pass --provider. Present: {names}")
 
 
+def _compose_key(value: str) -> str:
+    cleaned = str(value or "").strip()
+    return paths.slugify(cleaned, max_len=None) or cleaned.lower()
+
+
 def find_compose(project: dict[str, Any], name: str) -> dict[str, Any] | None:
-    target = name.strip().lower()
+    target = _compose_key(name)
     for environment in project.get("environments") or []:
         for compose in environment.get("compose") or []:
-            if str(compose.get("name") or "").lower() == target:
+            if _compose_key(str(compose.get("name") or "")) == target:
                 return compose
     return None
 
 
 def compose_names(project: dict[str, Any]) -> list[str]:
     return [
-        str(compose.get("name") or "").lower()
+        _compose_key(str(compose.get("name") or ""))
         for environment in project.get("environments") or []
         for compose in environment.get("compose") or []
     ]

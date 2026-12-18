@@ -10,7 +10,7 @@ releases for now.
 ## [Unreleased]
 
 ### Added
-- **Shared library (`openbot_skillkit` `1.3.1`, `SKILLKIT_API = 1`)**: stdlib-only,
+- **Shared library (`openbot_skillkit` `1.3.2`, `SKILLKIT_API = 1`)**: stdlib-only,
   cross-platform (Linux, macOS, Windows) modules for shared paths (including
   `openbot_user_data_dirs`, `detect_openbot_config`, `slugify_host`, `slugify`,
   `default_os_name`, `detect_runtime`, `probe_openbot_config`,
@@ -39,7 +39,7 @@ releases for now.
   OpenBot identifiers, and leaked host config values.
 - **Pilot & Hindsight skills**:
   - `dokploy-panel-access` (`2.0.0`, `order: 10`)
-  - `dokploy-openbot-setup` (`1.1.0`, `order: 15`): provision, deploy,
+  - `dokploy-openbot-setup` (`1.1.1`, `order: 15`): provision, deploy,
     render host-derived Docker templates (`render-docker`),
     register (stdin one-time claim), inspect (`host-status`), rename, and
     delete containerized OpenBot hosts on Dokploy using `openbot_skillkit`
@@ -94,6 +94,12 @@ releases for now.
 - **Stop-and-report guardrail (`fleet-sync/SKILL.md`)**: explicitly stop and
   report non-zero exit codes, dirty/non-fast-forward git state, or pre-flight
   failures instead of retrying blindly or editing files by hand.
+- **Unicode compose & container collision checks (`openbot_skillkit` `1.3.2`,
+  `dokploy-openbot-setup` `1.1.1`, fixes #12)**: normalized Dokploy compose
+  name lookups (`find_compose`, `compose_names`) with `paths.slugify` so
+  Turkish/Unicode names like `Kızlar` and `kizlar` collide cleanly; checked
+  existing `appName` entries and live containers matching `openbot-<slug>`
+  before calling `compose.create`.
 - **Skill-injected directives (`openbot_skillkit.directives`, `fleet-sync` `2.1.0`,
   `hindsight-memory` `1.1.1`)**: add separate `fleet-sync sync-skills
   [--agent] [--prune] [--commit] [--dry-run]` command that reads each live
