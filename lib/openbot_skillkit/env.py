@@ -78,19 +78,6 @@ def _vault_candidates(
     return unique
 
 
-def _default_vault_root(
-    environ: Mapping[str, str] | None = None,
-    *,
-    home: Path | None = None,
-    platform: str | None = None,
-) -> Path:
-    candidates = _vault_candidates(environ, home=home, platform=platform)
-    for candidate in candidates:
-        if candidate.is_dir():
-            return candidate
-    return candidates[0]
-
-
 def _scan_vault_dir(name: str, root: Path) -> tuple[str, Path | None]:
     if not root.is_dir():
         return "missing", None

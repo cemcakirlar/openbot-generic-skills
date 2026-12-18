@@ -43,10 +43,18 @@ releases for now.
   with `hindsight-setup` before `hindsight-memory`.
 
 ### Fixed
-- **Vault lookup (`lib/openbot_skillkit/env.py`, #4)**: resolve OpenBot
+- **Vault lookup (`lib/openbot_skillkit/env.py`, #4, #7)**: resolve OpenBot
   `userData` vault paths across macOS (`~/Library/Application Support/OpenBot`),
   Windows (`%APPDATA%/OpenBot`), and Linux (`$XDG_CONFIG_HOME/OpenBot` or
-  `~/.config/OpenBot`) instead of hardcoding `~/.config/OpenBot`.
+  `~/.config/OpenBot`) instead of hardcoding `~/.config/OpenBot`, and remove the
+  unused `_default_vault_root()` helper.
+- **Dokploy selftest (`skills/dokploy-panel-access/scripts/selftest.py`, #5)**:
+  isolate `APPDATA` and `XDG_CONFIG_HOME` in `_env()` so host vault settings
+  cannot leak into the ambiguous-vault test.
+- **Hindsight value-check DB defaults (`skills/hindsight-value-check/`, #6)**:
+  resolve the default `openbot_db` from platform `userData` (honoring
+  `APPDATA` on Windows and `XDG_CONFIG_HOME` on Linux) when no explicit
+  `openbot_db`, `host_record`, `OPENBOT_CONFIG_DIR`, or `OPENBOT_DB` is set.
 - **Workspace root detection (`bootstrap.py`, #1)**: ignore `$HOME` and
   ancestor `.agents`/`.claude` directories outside an OpenBot workspace so
   `repo_path` falls back cleanly to `developer/openbot-generic-skills`.

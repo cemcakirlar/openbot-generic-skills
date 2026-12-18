@@ -12,7 +12,7 @@ import json
 import os
 import pathlib
 import platform
-from typing import Any
+from typing import Any, Mapping
 
 from openbot_skillkit import config as skill_config
 from openbot_skillkit import env, files, paths
@@ -38,7 +38,7 @@ DEFAULTS: dict[str, str] = {
     "hindsight_url": DEFAULT_URL,
     "api_key_env": DEFAULT_API_KEY_ENV,
     "host_record": "",
-    "openbot_db": "~/.config/OpenBot/openbot.db",
+    "openbot_db": "",
     "opencode_db": "~/.local/share/opencode/opencode.db",
     "grok_sessions": "~/.grok/sessions",
 }
@@ -49,15 +49,36 @@ class ConfigProblem(RuntimeError):
     """The skill configuration is missing or invalid."""
 
 
-def default_openbot_dir(system: str | None = None) -> pathlib.Path:
+def default_openbot_dir(
+    system: str | None = None,
+    *,
+    environ: Mapping[str, str] | None = None,
+    home: pathlib.Path | None = None,
+) -> pathlib.Path:
     """The OS default OpenBot data folder, used only when no record names one."""
-    home = pathlib.Path.home()
+    env_map = os.environ if environ is None else environ
+    home_dir = home if home is not None else pathlib.Path.home()
     name = system or platform.system()
     if name == "Darwin":
-        return home / "Library" / "Application Support" / "OpenBot"
+        return home_dir / "Library" / "Application Support" / "OpenBot"
     if name == "Windows":
-        return home / "AppData" / "Roaming" / "OpenBot"
-    return home / ".config" / "OpenBot"
+        appdata = env_map.get("APPDATA")
+        if appdata and appdata.strip():
+            return pathlib.Path(appdata.strip()).expanduser() / "OpenBot"
+        return home_dir / "AppData" / "Roaming" / "OpenBot"
+    xdg = env_map.get("XDG_CONFIG_HOME")
+    if xdg and xdg.strip():
+        return pathlib.Path(xdg.strip()).expanduser() / "OpenBot"
+    return home_dir / ".config" / "OpenBot"
+
+
+def default_openbot_db(
+    system: str | None = None,
+    *,
+    environ: Mapping[str, str] | None = None,
+    home: pathlib.Path | None = None,
+) -> str:
+    return str(default_openbot_dir(system=system, environ=environ, home=home) / "openbot.db")
 
 
 def validate_url(value: Any) -> str | None:
@@ -146,14 +167,17 @@ def record_openbot_config(values: dict[str, Any]) -> str:
 
 
 def openbot_db_path(values: dict[str, Any]) -> str:
-    """The OpenBot chat store: env override, host record, then config path."""
+    """The OpenBot chat store: env override, host record, config path, then OS default."""
     override = os.environ.get("OPENBOT_CONFIG_DIR")
     if override:
         return str(pathlib.Path(override).expanduser() / "openbot.db")
     recorded = record_openbot_config(values)
     if recorded:
         return str(pathlib.Path(recorded).expanduser() / "openbot.db")
-    return os.path.expanduser(str((values or {}).get("openbot_db") or ""))
+    configured = str((values or {}).get("openbot_db") or "").strip()
+    if configured:
+        return os.path.expanduser(configured)
+    return default_openbot_db()
 
 
 def effective_values(values: dict[str, Any]) -> dict[str, str]:

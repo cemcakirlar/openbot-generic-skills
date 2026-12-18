@@ -322,5 +322,70 @@ class HindsightDocsTests(unittest.TestCase):
         self.assertIn("api_key_env", value_doc)
 
 
+class ValueConfigTests(unittest.TestCase):
+    def _load_value_config(self):
+        scripts_dir = str(REPO_ROOT / "skills" / "hindsight-value-check" / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import value_config
+
+        return value_config
+
+    def test_default_openbot_dir_and_db_across_platforms(self) -> None:
+        vc = self._load_value_config()
+        with tempfile.TemporaryDirectory(prefix="hindsight-vc-") as raw_tmp:
+            base = pathlib.Path(raw_tmp)
+            fake_home = base / "fake-home"
+            appdata = base / "appdata"
+            xdg = base / "xdg"
+            self.assertEqual(
+                vc.default_openbot_dir("Darwin", environ={}, home=fake_home),
+                fake_home / "Library" / "Application Support" / "OpenBot",
+            )
+            self.assertEqual(
+                vc.default_openbot_dir("Windows", environ={"APPDATA": str(appdata)}, home=fake_home),
+                appdata / "OpenBot",
+            )
+            self.assertEqual(
+                vc.default_openbot_dir("Windows", environ={}, home=fake_home),
+                fake_home / "AppData" / "Roaming" / "OpenBot",
+            )
+            self.assertEqual(
+                vc.default_openbot_dir("Linux", environ={"XDG_CONFIG_HOME": str(xdg)}, home=fake_home),
+                xdg / "OpenBot",
+            )
+            self.assertEqual(
+                vc.default_openbot_dir("Linux", environ={}, home=fake_home),
+                fake_home / ".config" / "OpenBot",
+            )
+
+    def test_openbot_db_path_precedence_and_defaults(self) -> None:
+        vc = self._load_value_config()
+        with tempfile.TemporaryDirectory(prefix="hindsight-db-") as raw_tmp:
+            base = pathlib.Path(raw_tmp)
+            os_default = str(base / "os-default" / "openbot.db")
+            custom_db = str(base / "custom" / "openbot.db")
+            env_cfg = base / "env-cfg"
+            env_direct = str(base / "env-direct" / "openbot.db")
+            with mock.patch.dict(os.environ, {}, clear=True):
+                with mock.patch.object(vc, "default_openbot_db", return_value=os_default):
+                    self.assertEqual(vc.openbot_db_path({"openbot_db": ""}), os_default)
+                    self.assertEqual(vc.openbot_db_path({"openbot_db": custom_db}), custom_db)
+                    self.assertEqual(
+                        vc.effective_values({"openbot_db": ""})["openbot_db"],
+                        os_default,
+                    )
+            with mock.patch.dict(os.environ, {"OPENBOT_CONFIG_DIR": str(env_cfg)}, clear=True):
+                self.assertEqual(
+                    vc.openbot_db_path({"openbot_db": custom_db}),
+                    str(env_cfg / "openbot.db"),
+                )
+            with mock.patch.dict(os.environ, {"OPENBOT_DB": env_direct}, clear=True):
+                self.assertEqual(
+                    vc.effective_values({"openbot_db": custom_db})["openbot_db"],
+                    env_direct,
+                )
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

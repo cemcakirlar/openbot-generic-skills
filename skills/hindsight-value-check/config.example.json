@@ -2,7 +2,7 @@
   "hindsight_url": "http://hindsight:8888",
   "api_key_env": "HINDSIGHT_API_KEY",
   "host_record": "",
-  "openbot_db": "~/.config/OpenBot/openbot.db",
+  "openbot_db": "",
   "opencode_db": "~/.local/share/opencode/opencode.db",
   "grok_sessions": "~/.grok/sessions"
 }

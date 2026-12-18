@@ -165,6 +165,8 @@ class SkillSelftest(unittest.TestCase):
         env["OPENBOT_VAULT_DIR"] = str(self.vault)
         env["HOME"] = str(self.home)
         env["USERPROFILE"] = str(self.home)
+        env["APPDATA"] = str(self.root / "appdata")
+        env["XDG_CONFIG_HOME"] = str(self.root / "xdg-config")
         for key, value in (extra or {}).items():
             if value is None:
                 env.pop(key, None)
@@ -378,6 +380,14 @@ class SkillSelftest(unittest.TestCase):
         self.assertEqual(data["status"], "api_key_needed")
         self.assertEqual(data["api_key"]["source"], "ambiguous")
         self.assertEqual(len(self.server.requests), requests_before)
+
+        proc = self._run(
+            "status",
+            "--json",
+            env_extra={"OPENBOT_VAULT_DIR": None, "APPDATA": None, "XDG_CONFIG_HOME": None},
+        )
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertEqual(self._json(proc)["api_key"]["source"], "ambiguous")
 
     # --------------------------------------------------------------- get / post
     def test_get_query_params_and_errors(self) -> None:
