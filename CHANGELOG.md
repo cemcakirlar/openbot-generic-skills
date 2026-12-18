@@ -42,6 +42,9 @@ releases for now.
 - Require OpenBot local skill tools (`create_skill`, `revise_skill`,
   `install_local_skill`, `uninstall_skill`) and `refresh-guide` flow instead of
   manual file copies into `.agents/skills/` or `.claude/skills/`.
+- Add self-discovery sync flow in `AGENTS.md` and `SKILL.md` (`openbot-generic-skills güncelle` /
+  `yenilikleri kontrol et`): pull cleanly, run `bootstrap.py`, run `availability`,
+  and summarize `git log` / `CHANGELOG.md` changes without auto-installing.
 - Move host-specific `repo_url` and `repo_path` out of repository source into
   `<Shared>/openbot-config/skills/openbot-generic-skills/config.json`.
 - Report skill catalog and install-state inventory as Markdown tables, ordered

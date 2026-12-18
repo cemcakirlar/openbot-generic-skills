@@ -60,6 +60,27 @@ python3 bootstrap.py
   copy, publish or modify any skill under `.agents/skills/` or
   `.claude/skills/` unless the owner explicitly names a skill and asks for it.
   `bootstrap.py` never installs skills.
+
+## Syncing and self-discovering changes
+
+When the owner asks to update the repository or check what changed (for example
+`openbot-generic-skills güncelle`, `yenilikleri kontrol et`, or `sync
+openbot-generic-skills`), discover what is new for this workspace automatically
+without needing per-skill instructions:
+
+1. Check `git status --short`. When clean, record `old=$(git rev-parse --short HEAD)`
+   and run `git pull --ff-only` (if dirty or non-fast-forward, stop and report).
+2. Run `python3 bootstrap.py` from the repository root so `<Shared>/openbot-skillkit/lib/`
+   is updated if `lib/openbot_skillkit/` changed.
+3. Run `python3 bootstrap.py availability --json` to compare the repo catalog
+   against this workspace's `.openbot/skills-lock.json` and see which skills
+   are `not_installed` (new) or `installed_different_source` (newer/changed).
+4. If `HEAD` moved, read `git log --oneline <old>..HEAD` and `[Unreleased]` in
+   `CHANGELOG.md` to summarize what changed.
+5. Present the numbered `availability` Markdown table (`#`, `Skill`, `Version`,
+   `Install state`, `Description`) alongside the change summary, highlight
+   which installed skills have updates and which new skills are available, and
+   **stop** until the owner says which ones to install or refresh.
 - Repository commands follow the same contract as skills: `describe`, `setup`
   (default), `status`, `gate`, `doctor`, `catalog`, `availability`,
   `install-guide`, `refresh-guide`, `verify`, `uninstall`, `selftest`. Use
