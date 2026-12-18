@@ -1195,6 +1195,7 @@ class InstallTests(unittest.TestCase):
                 "hindsight-memory",
                 "hindsight-value-check",
                 "fleet-sync",
+                "comfyui-server-access",
             ],
         )
 
@@ -1223,7 +1224,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(payload["status"], "not_installed")
         self.assertFalse(payload["ready"])
         self.assertEqual(payload["skills_installed_by_bootstrap"], [])
-        self.assertEqual(payload["recommended_install_order"], ["dokploy-panel-access", "dokploy-openbot-setup", "hindsight-setup", "hindsight-memory", "hindsight-value-check", "fleet-sync"])
+        self.assertEqual(payload["recommended_install_order"], ["dokploy-panel-access", "dokploy-openbot-setup", "hindsight-setup", "hindsight-memory", "hindsight-value-check", "fleet-sync", "comfyui-server-access"])
         self.assertEqual(payload["skills"][0]["slug"], "dokploy-panel-access")
         self.assertIn("get", payload["skills"][0]["commands"])
         self.assertIn("setup", payload["skills"][0]["commands"])
@@ -1265,7 +1266,7 @@ class InstallTests(unittest.TestCase):
         self.assertTrue(payload["skillkit"]["up_to_date"])
         self.assertEqual(payload["skillkit"]["skillkit_api"], 1)
         self.assertEqual(payload["skills_installed_by_bootstrap"], [])
-        self.assertEqual(payload["recommended_install_order"], ["dokploy-panel-access", "dokploy-openbot-setup", "hindsight-setup", "hindsight-memory", "hindsight-value-check", "fleet-sync"])
+        self.assertEqual(payload["recommended_install_order"], ["dokploy-panel-access", "dokploy-openbot-setup", "hindsight-setup", "hindsight-memory", "hindsight-value-check", "fleet-sync", "comfyui-server-access"])
         config_file = self.shared / "openbot-config" / "skills" / "openbot-generic-skills" / "config.json"
         manifest_file = self.shared / "openbot-config" / "skills" / "openbot-generic-skills" / "manifest.json"
         self.assertTrue(config_file.is_file())
@@ -1319,7 +1320,7 @@ class InstallTests(unittest.TestCase):
                 "selftest",
             },
         )
-        self.assertEqual(described["recommended_install_order"], ["dokploy-panel-access", "dokploy-openbot-setup", "hindsight-setup", "hindsight-memory", "hindsight-value-check", "fleet-sync"])
+        self.assertEqual(described["recommended_install_order"], ["dokploy-panel-access", "dokploy-openbot-setup", "hindsight-setup", "hindsight-memory", "hindsight-value-check", "fleet-sync", "comfyui-server-access"])
         self.assertEqual(described["config_keys"], ["repo_url", "repo_path"])
         self.assertEqual(described["install_guidance"]["method"], "openbot-local-skill-tools")
         self.assertEqual(described["skillkit"]["source"], "repo")
@@ -1343,7 +1344,7 @@ class InstallTests(unittest.TestCase):
         proc = run("catalog", "--json")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         catalog = json.loads(proc.stdout)
-        self.assertEqual(catalog["recommended_install_order"], ["dokploy-panel-access", "dokploy-openbot-setup", "hindsight-setup", "hindsight-memory", "hindsight-value-check", "fleet-sync"])
+        self.assertEqual(catalog["recommended_install_order"], ["dokploy-panel-access", "dokploy-openbot-setup", "hindsight-setup", "hindsight-memory", "hindsight-value-check", "fleet-sync", "comfyui-server-access"])
         self.assertIn("get", catalog["skills"][0]["commands"])
         self.assertEqual(catalog["skills_installed_by_bootstrap"], [])
         self.assertEqual(catalog["install_guidance"]["method"], "openbot-local-skill-tools")
@@ -1356,6 +1357,7 @@ class InstallTests(unittest.TestCase):
             "hindsight-memory",
             "hindsight-value-check",
             "fleet-sync",
+            "comfyui-server-access",
         ])
         self.assertEqual(
             {item["slug"]: item["order"] for item in catalog["skills"]},
@@ -1366,6 +1368,7 @@ class InstallTests(unittest.TestCase):
                 "hindsight-memory": 30,
                 "hindsight-value-check": 40,
                 "fleet-sync": 50,
+                "comfyui-server-access": 60,
             },
         )
 
@@ -1406,6 +1409,7 @@ class InstallTests(unittest.TestCase):
             "hindsight-memory",
             "hindsight-value-check",
             "fleet-sync",
+            "comfyui-server-access",
         ])
         self.assertEqual(availability["installed_different_slugs"], ["dokploy-panel-access"])
         self.assertEqual(availability["installed_matching_slugs"], [])
@@ -1417,6 +1421,7 @@ class InstallTests(unittest.TestCase):
             "hindsight-memory",
             "hindsight-value-check",
             "fleet-sync",
+            "comfyui-server-access",
         ])
 
         proc = run("availability", "--workspace", str(availability_workspace))
@@ -1428,6 +1433,7 @@ class InstallTests(unittest.TestCase):
         self.assertIn("| 4 | hindsight-memory | 1.1.1 | not installed |", proc.stdout)
         self.assertIn("| 5 | hindsight-value-check | 1.0.0 | not installed |", proc.stdout)
         self.assertIn("| 6 | fleet-sync | 2.2.0 | not installed |", proc.stdout)
+        self.assertIn("| 7 | comfyui-server-access | 1.0.0 | not installed |", proc.stdout)
         self.assertIn("other installed skills outside this repo:", proc.stdout)
         self.assertIn("| some-other-skill | 1 |", proc.stdout)
         self.assertNotIn("dokploy-panel-access, hindsight", proc.stdout)
@@ -1468,6 +1474,7 @@ class InstallTests(unittest.TestCase):
         self.assertIn("| 4 | hindsight-memory | 1.1.1 |", proc.stdout)
         self.assertIn("| 5 | hindsight-value-check | 1.0.0 |", proc.stdout)
         self.assertIn("| 6 | fleet-sync | 2.2.0 |", proc.stdout)
+        self.assertIn("| 7 | comfyui-server-access | 1.0.0 |", proc.stdout)
         self.assertIn("install-guide <slug>", proc.stdout)
         self.assertIn("refresh-guide <slug>", proc.stdout)
         self.assertIn("repo url:", proc.stdout)

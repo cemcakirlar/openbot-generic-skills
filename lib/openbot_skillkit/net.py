@@ -81,6 +81,19 @@ def _is_loopback_host(hostname: str | None) -> bool:
         return False
 
 
+def open_url(
+    request: urllib.request.Request,
+    *,
+    timeout: float = 30,
+    direct: bool = False,
+):
+    """Open ``request`` using the redirect-refusing opener (bypassing proxy on loopback)."""
+    parts = urlsplit(request.full_url)
+    use_direct = direct or _is_loopback_host(parts.hostname)
+    opener = _DIRECT_OPENER if (_OPENER is _DEFAULT_OPENER and use_direct) else _OPENER
+    return opener.open(request, timeout=timeout)
+
+
 def request_json(
     method: str,
     url: str,
@@ -116,10 +129,8 @@ def request_json(
     parts = urlsplit(url)
     target = f"{verb} {parts.path or '/'}"
 
-    use_direct = direct or _is_loopback_host(parts.hostname)
-    opener = _DIRECT_OPENER if (_OPENER is _DEFAULT_OPENER and use_direct) else _OPENER
     try:
-        with opener.open(request, timeout=timeout) as response:
+        with open_url(req := request, timeout=timeout, direct=direct) as response:
             raw_bytes = response.read()
     except urllib.error.HTTPError as error:
         try:

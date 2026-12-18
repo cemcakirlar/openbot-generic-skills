@@ -1,0 +1,13 @@
+{
+  "default_target": "local",
+  "targets": {
+    "local": {
+      "url": "http://127.0.0.1:8188",
+      "note": "",
+      "headers_from_keys": {}
+    }
+  },
+  "http_timeout": 10,
+  "run_timeout": 600,
+  "out_dir": ""
+}

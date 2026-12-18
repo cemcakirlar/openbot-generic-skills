@@ -10,7 +10,7 @@ releases for now.
 ## [Unreleased]
 
 ### Added
-- **Shared library (`openbot_skillkit` `1.3.2`, `SKILLKIT_API = 1`)**: stdlib-only,
+- **Shared library (`openbot_skillkit` `1.4.0`, `SKILLKIT_API = 1`)**: stdlib-only,
   cross-platform (Linux, macOS, Windows) modules for shared paths (including
   `openbot_user_data_dirs`, `detect_openbot_config`, `slugify_host`, `slugify`,
   `default_os_name`, `detect_runtime`, `probe_openbot_config`,
@@ -53,6 +53,11 @@ releases for now.
     `hosts/<host>/agents/<slug>/directives/`) and profile `title`/`description`
     from `openbot-fleet`, mirror skill-injected directives via `sync-skills`,
     capture live changes back, and cleanly detach a host from the fleet via `leave`.
+  - `comfyui-server-access` (`1.0.0`, `order: 60`): generic ComfyUI HTTP and
+    WebSocket access (`health`, `run`, `queue`, `fetch`, `upload`, `discover`,
+    `request`) built on `openbot_skillkit.integrations.comfyui` and `net.open_url`
+    (redirect refusal, loopback proxy bypass, Vault-backed `headers_from_keys`,
+    atomic downloads, and `--dry-run` on all actions).
 - **CI (`.github/workflows/ci.yml`)**: manual `workflow_dispatch` running
   `python bootstrap.py selftest` across `ubuntu-latest`, `windows-latest`, and
   `macos-latest`.

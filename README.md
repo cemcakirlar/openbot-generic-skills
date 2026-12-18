@@ -32,7 +32,7 @@ openbot-generic-skills/
 │   ├── directives.py                # frontmatter, strict templates, and skills-lock helpers
 │   ├── uninstall.py                 # safe per-skill data folder removal
 │   ├── install.py                   # install/status the host shared copy
-│   └── integrations/                # dokploy.py, hindsight.py, and openbot.py clients
+│   └── integrations/                # dokploy.py, hindsight.py, openbot.py, and comfyui.py clients
 ├── skills/
 │   ├── dokploy-panel-access/        # Dokploy API skill
 │   ├── dokploy-openbot-setup/       # OpenBot host compose lifecycle on Dokploy
@@ -40,6 +40,7 @@ openbot-generic-skills/
 │   ├── hindsight-memory/            # agent memory behavior, bank from AGENTS.md
 │   ├── hindsight-value-check/       # read-only memory quality/cost audit
 │   └── fleet-sync/                  # register/apply/capture AGENTS.md + profiles with openbot-fleet
+│   └── comfyui-server-access/       # HTTP/WS access to ComfyUI servers (health/run/queue/fetch/upload/discover/request)
 └── tests/                           # library, Hindsight integration, doctor tests and fixtures
 ```
 

@@ -33,6 +33,8 @@ in `lib/openbot_skillkit/` or `lib/openbot_skillkit/integrations/`:
   - `hindsight.py`: Hindsight API and bank helpers.
   - `openbot.py`: OpenBot loopback Local Scripts API client and read-only
     `projection_agents` helpers.
+  - `comfyui.py`: ComfyUI HTTP and RFC 6455 WebSocket client built on
+    `net.open_url`.
 
 Rules for reuse:
 
