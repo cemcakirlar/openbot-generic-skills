@@ -36,24 +36,35 @@ releases for now.
   - `hindsight-setup` (`1.0.0`, `order: 20`)
   - `hindsight-memory` (`1.0.0`, `order: 30`)
   - `hindsight-value-check` (`1.0.0`, `order: 40`)
-  - `fleet-sync` (`1.0.2`, `order: 50`): register/unregister hosts, apply composed
-    `AGENTS.md` (shared directives + host overrides + agent role) and profile
-    `title`/`description` from `openbot-fleet`, capture live changes back, and
-    cleanly detach a host from the fleet via `leave`.
+  - `fleet-sync` (`2.0.0`, `order: 50`): register/unregister hosts, apply 3-tier
+    composed `AGENTS.md` (`directives/`, `hosts/<host>/directives/`, and
+    `hosts/<host>/agents/<slug>/directives/`) and profile `title`/`description`
+    from `openbot-fleet`, capture live changes back, and cleanly detach a host
+    from the fleet via `leave`.
 - **CI (`.github/workflows/ci.yml`)**: manual `workflow_dispatch` running
   `python bootstrap.py selftest` across `ubuntu-latest`, `windows-latest`, and
   `macos-latest`.
 
 ### Changed
+- **Unified 3-tier `directives/` layout (`fleet-sync` `2.0.0`)**: replace
+  `directives/common.d/`, `directives/common.md`, `hosts/<host>/directives.d/`,
+  `hosts/<host>/directives.md`, and `hosts/<host>/agents/<slug>/role.md` with
+  one uniform optional `directives/` folder at fleet, host, and agent tiers
+  (depth-first numeric-prefix traversal with no fallbacks or generated
+  `common.md`). Separate fleet/host directives from agent directives using
+  `<!-- openbot-fleet:agent-directives -->`, create `hosts/<host>/directives/.gitkeep`
+  and `directives/00-role.md` on `register`, and guard multi-file agent
+  `directives/` in `capture` (removing `--include-common`).
 - Add `fleet-sync leave [--keep-live-directives] [--commit] [--yes | --dry-run]`
   for deterministic single-command removal of a host from `openbot-fleet`
-  (detaches shared/host fleet directives back to role in live `AGENTS.md`,
-  removes `hosts/<host>/`, and clears local `fleet-sync` config/state).
+  (detaches shared/host fleet directives back to agent directives in live
+  `AGENTS.md`, removes `hosts/<host>/`, and clears local `fleet-sync`
+  config/state).
 - Require explicit opt-in for `fleet-sync` `standalone` mode: `register` always
   initializes new agents as `composed` (wrapping existing live instructions
-  under `# Role Specifics: <Name>`) so enabled `directives/common.d/` rules
-  propagate automatically, and `setup` puts probed host/path values in defaults
-  so re-running `setup` without `--host` preserves the configured host slug.
+  under `# Role Specifics: <Name>`) so enabled `directives/` rules propagate
+  automatically, and `setup` puts probed host/path values in defaults so
+  re-running `setup` without `--host` preserves the configured host slug.
 - Standardize `--dry-run` across `bootstrap.py` and all skills (`setup`, `gate`,
   `uninstall`, `hindsight-value-check report`, and capability actions), replacing
   `gate --status` with `gate --dry-run`.

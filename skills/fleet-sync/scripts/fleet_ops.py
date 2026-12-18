@@ -18,6 +18,7 @@ from openbot_skillkit import files, net, paths as skill_paths, sqlite_ro
 HOST_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,30}$")
 AGENT_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 SAFE_AGENT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+NUMERIC_PREFIX_RE = re.compile(r"^(\d+)")
 ROLE_HEADING_RE = re.compile(r"(?im)^#\s+Role\s+Specifics\b")
 OPENING_FENCE_RE = re.compile(r"\A---[ \t]*\n")
 CLOSING_FENCE_RE = re.compile(r"\n---[ \t]*(?:\n|\Z)")
@@ -27,6 +28,7 @@ CLOSE_CODE_FENCE_RE = re.compile(r"^\s*(```+|~~~+)\s*$")
 PEM_BEGIN_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
 PEM_END_RE = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
 MANAGED_HEADER = "<!-- openbot-fleet:managed -->"
+AGENT_MARKER = "<!-- openbot-fleet:agent-directives -->"
 INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md")
 MAX_NAME_CHARS = 80
 MAX_TITLE_CHARS = 120
@@ -144,10 +146,10 @@ def probe_agents_root(shared_root: str | os.PathLike[str] | None = None) -> str:
 def is_valid_fleet_repo(repo_dir: Path) -> bool:
     if repo_dir.is_symlink():
         return False
-    has_common = (repo_dir / "directives" / "common.d").is_dir() or (
-        repo_dir / "directives" / "common.md"
-    ).is_file()
-    return has_common and (repo_dir / "hosts").is_dir()
+    directives_dir = repo_dir / "directives"
+    if directives_dir.is_symlink() or (directives_dir.exists() and not directives_dir.is_dir()):
+        return False
+    return (repo_dir / "hosts").is_dir()
 
 
 def _ancestors_inside_workspace(start: Path) -> list[Path]:
@@ -610,12 +612,18 @@ def strip_managed_header(text: str) -> str:
     stripped = text.lstrip("\ufeff")
     if stripped.startswith(MANAGED_HEADER):
         stripped = stripped[len(MANAGED_HEADER) :]
-    return stripped.strip()
+    cleaned_lines = [
+        line for line in stripped.splitlines() if line.strip() != AGENT_MARKER
+    ]
+    return "\n".join(cleaned_lines).strip()
 
 
 def split_agents_md(text: str) -> tuple[str, str, str]:
-    """Return (mode, upper_shared_block, role_block), skipping fenced code blocks."""
-    cleaned = strip_managed_header(text).replace("\r\n", "\n")
+    """Return (mode, upper_shared_block, agent_block), skipping fenced code blocks."""
+    cleaned = text.lstrip("\ufeff").replace("\r\n", "\n")
+    if cleaned.startswith(MANAGED_HEADER):
+        cleaned = cleaned[len(MANAGED_HEADER) :]
+    cleaned = cleaned.strip()
     if not cleaned:
         return "standalone", "", ""
     lines = cleaned.splitlines(keepends=True)
@@ -623,6 +631,7 @@ def split_agents_md(text: str) -> tuple[str, str, str]:
     in_fence = False
     fence_char = ""
     fence_len = 0
+    role_heading_offset: int | None = None
     for line in lines:
         if not in_fence:
             fence_match = OPEN_CODE_FENCE_RE.match(line)
@@ -633,10 +642,12 @@ def split_agents_md(text: str) -> tuple[str, str, str]:
                 fence_len = len(token)
                 offset += len(line)
                 continue
-            if ROLE_HEADING_RE.match(line):
+            if line.strip() == AGENT_MARKER:
                 upper = cleaned[:offset].strip()
-                role = cleaned[offset:].strip()
-                return "composed", upper, role
+                agent_body = cleaned[offset + len(line) :].strip()
+                return "composed", upper, agent_body
+            if role_heading_offset is None and ROLE_HEADING_RE.match(line):
+                role_heading_offset = offset
         else:
             close_match = CLOSE_CODE_FENCE_RE.match(line)
             if close_match:
@@ -646,11 +657,15 @@ def split_agents_md(text: str) -> tuple[str, str, str]:
                     fence_char = ""
                     fence_len = 0
         offset += len(line)
-    return "standalone", "", cleaned
+    if role_heading_offset is not None:
+        upper = cleaned[:role_heading_offset].strip()
+        role = cleaned[role_heading_offset:].strip()
+        return "composed", upper, role
+    return "standalone", "", strip_managed_header(cleaned)
 
 
 def initial_role_markdown(raw_md: str, agent_name: str) -> str:
-    """Normalize a newly registered agent's live instructions into a composed role.md block."""
+    """Normalize a newly registered agent's live instructions into an initial 00-role.md block."""
     mode, _, extracted = split_agents_md(raw_md)
     if mode == "composed" and extracted.strip():
         return extracted.rstrip() + "\n"
@@ -669,37 +684,49 @@ def initial_role_markdown(raw_md: str, agent_name: str) -> str:
 
 def detach_agents_md(
     live_text: str | None,
-    role_text: str,
+    agent_text: str,
     *,
     mode: str = "composed",
     keep_live_directives: bool = False,
 ) -> str | None:
-    """Compute post-leave live AGENTS.md without shared/host directives (unless kept)."""
+    """Compute post-leave live AGENTS.md without fleet/host directives (unless kept)."""
     if live_text is None:
         return None
     if keep_live_directives or mode == "standalone":
         stripped = strip_managed_header(live_text).replace("\r\n", "\n").strip()
         return f"{stripped}\n" if stripped else ""
-    split_mode, _, extracted_role = split_agents_md(live_text)
-    body = extracted_role if (split_mode == "composed" and extracted_role.strip()) else role_text
+    split_mode, _, extracted_agent = split_agents_md(live_text)
+    if split_mode == "composed":
+        body = (
+            extracted_agent
+            if (extracted_agent.strip() or AGENT_MARKER in live_text)
+            else agent_text
+        )
+    else:
+        body = agent_text
     stripped = strip_managed_header(body).replace("\r\n", "\n").strip()
     return f"{stripped}\n" if stripped else ""
 
 
 def compose_agents_md(
-    common_text: str,
+    fleet_text: str,
     host_directives_text: str,
-    role_text: str,
+    agent_text: str,
     mode: str = "composed",
 ) -> str:
+    agent_body = agent_text.strip()
     if mode == "standalone":
-        body = role_text.strip()
-        return f"{MANAGED_HEADER}\n\n{body}\n" if body else f"{MANAGED_HEADER}\n"
+        return f"{MANAGED_HEADER}\n\n{agent_body}\n" if agent_body else f"{MANAGED_HEADER}\n"
     if mode != "composed":
         raise FleetError(f"invalid agents_md_mode: {mode!r}")
-    parts = [part.strip() for part in (common_text, host_directives_text, role_text) if part.strip()]
-    body = "\n\n".join(parts)
-    return f"{MANAGED_HEADER}\n\n{body}\n" if body else f"{MANAGED_HEADER}\n"
+    upper = "\n\n".join(part.strip() for part in (fleet_text, host_directives_text) if part.strip())
+    if upper and agent_body:
+        return f"{MANAGED_HEADER}\n\n{upper}\n\n{AGENT_MARKER}\n\n{agent_body}\n"
+    if upper:
+        return f"{MANAGED_HEADER}\n\n{upper}\n\n{AGENT_MARKER}\n"
+    if agent_body:
+        return f"{MANAGED_HEADER}\n\n{AGENT_MARKER}\n\n{agent_body}\n"
+    return f"{MANAGED_HEADER}\n"
 
 
 def normalize_text(text: str) -> str:
@@ -758,21 +785,39 @@ def _read_plain_text(path: Path, label: str) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def render_fragments_dir(folder: Path) -> str:
+def _sort_key(path: Path) -> tuple[int, int, str]:
+    match = NUMERIC_PREFIX_RE.match(path.name)
+    if match:
+        return (0, int(match.group(1)), path.name)
+    return (1, 0, path.name)
+
+
+def list_fragment_files(folder: Path) -> list[Path]:
+    """Return ordered Markdown fragment paths recursively inside a directives/ directory."""
     if not folder.exists():
-        return ""
+        return []
     if folder.is_symlink():
         raise FleetError(f"{folder} must not be a symlink")
     if not folder.is_dir():
         raise FleetError(f"{folder} is not a directory")
-    parts: list[str] = []
-    for path in sorted(folder.iterdir(), key=lambda p: p.name):
-        if path.name.startswith((".", "_", "-")) or path.suffix != ".md":
+    found: list[Path] = []
+    for path in sorted(folder.iterdir(), key=_sort_key):
+        if path.name.startswith((".", "_", "-")):
             continue
         if path.is_symlink():
-            raise FleetError(f"directive fragment must not be a symlink: {path}")
-        if not path.is_file():
+            raise FleetError(f"directive entry must not be a symlink: {path}")
+        if path.is_dir():
+            found.extend(list_fragment_files(path))
             continue
+        if not path.is_file() or path.suffix != ".md":
+            continue
+        found.append(path)
+    return found
+
+
+def render_fragments_dir(folder: Path) -> str:
+    parts: list[str] = []
+    for path in list_fragment_files(folder):
         enabled, body = parse_fragment(path.read_text(encoding="utf-8"))
         if enabled and body:
             parts.append(body)
@@ -781,25 +826,12 @@ def render_fragments_dir(folder: Path) -> str:
 
 def read_fleet_directives(repo_dir: Path, host: str) -> tuple[str, str]:
     require_host_slug(host)
-    common_dir = repo_dir / "directives" / "common.d"
-    if common_dir.exists():
-        common = render_fragments_dir(common_dir)
-    else:
-        common_path = repo_dir / "directives" / "common.md"
-        common = _read_plain_text(common_path, "directives/common.md") if common_path.exists() else ""
+    fleet_text = render_fragments_dir(repo_dir / "directives")
     host_root = repo_dir / "hosts" / host
     if host_root.is_symlink():
         raise FleetError(f"hosts/{host} must not be a symlink")
-    host_chunks: list[str] = []
-    dir_body = render_fragments_dir(host_root / "directives.d")
-    if dir_body:
-        host_chunks.append(dir_body)
-    host_path = host_root / "directives.md"
-    if host_path.exists():
-        legacy = _read_plain_text(host_path, f"hosts/{host}/directives.md").strip()
-        if legacy:
-            host_chunks.append(legacy)
-    return common, "\n\n".join(host_chunks)
+    host_text = render_fragments_dir(host_root / "directives")
+    return fleet_text, host_text
 
 
 def load_fleet_host(repo_dir: Path, host: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
@@ -836,8 +868,7 @@ def load_fleet_host(repo_dir: Path, host: str) -> tuple[dict[str, Any] | None, l
                 continue
             require_agent_slug(entry.name)
             profile_file = entry / "profile.json"
-            role_file = entry / "role.md"
-            if not profile_file.is_file() or not role_file.is_file():
+            if not profile_file.is_file():
                 continue
             try:
                 profile = json.loads(
@@ -847,14 +878,17 @@ def load_fleet_host(repo_dir: Path, host: str) -> tuple[dict[str, Any] | None, l
                 raise FleetError(f"{entry.name}/profile.json invalid JSON: {exc}") from exc
             if not isinstance(profile, dict):
                 raise FleetError(f"{entry.name}/profile.json must hold a JSON object")
-            role_text = _read_plain_text(role_file, f"{entry.name}/role.md")
+            directives_dir = entry / "directives"
+            directive_files = list_fragment_files(directives_dir)
+            agent_text = render_fragments_dir(directives_dir)
             agents.append(
                 {
                     "slug": entry.name,
                     "profile": profile,
-                    "role_text": role_text,
+                    "agent_text": agent_text,
+                    "directives_dir": directives_dir,
+                    "directive_files": directive_files,
                     "profile_path": profile_file,
-                    "role_path": role_file,
                 }
             )
     return host_doc, agents

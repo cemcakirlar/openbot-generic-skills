@@ -59,9 +59,9 @@ from openbot_skillkit import (  # noqa: E402
 import fleet_ops as ops  # noqa: E402
 
 SLUG = "fleet-sync"
-VERSION = "1.0.2"
+VERSION = "2.0.0"
 SUMMARY = (
-    "Sync OpenBot host registration, composed AGENTS.md directives/roles, and "
+    "Sync OpenBot host registration, 3-tier composed AGENTS.md directives, and "
     "agent profile metadata (title, description) with an openbot-fleet repository."
 )
 DEFAULTS: dict[str, Any] = {
@@ -78,8 +78,8 @@ COMMANDS = {
     "gate": "deterministic wake decision for fleet-sync routine (supports --dry-run)",
     "register": "register this existing live host and its agents into openbot-fleet (--force to overwrite; --dry-run)",
     "unregister": "remove hosts/<host>/ from openbot-fleet only without touching live server (dry-run unless --yes)",
-    "apply": "unidirectional Fleet -> Server: compose AGENTS.md and update profile title/description (--dry-run)",
-    "capture": "explicit Server -> Fleet: capture live agent role and profile changes back to fleet (--dry-run)",
+    "apply": "unidirectional Fleet -> Server: compose AGENTS.md from directives/ tiers and update profile title/description (--dry-run)",
+    "capture": "explicit Server -> Fleet: capture live agent directives and profile changes back to fleet (--dry-run)",
     "leave": "cleanly detach this host from fleet (strip fleet directives from live AGENTS.md, remove hosts/<host>/, clean skill data; dry-run unless --yes)",
     "verify": "compare live host and agents against openbot-fleet; exit 3 on drift or missing setup",
     "uninstall": "list then remove only this skill's managed data folder (--dry-run | --yes)",
@@ -149,7 +149,7 @@ def _resolve_context(
     repo_dir = ops.resolve_fleet_repo(raw_repo, script_path=HERE)
     if not ops.is_valid_fleet_repo(repo_dir):
         raise ops.FleetError(
-            f"fleet repository at {repo_dir} is missing directives/common.d (or common.md) or hosts/",
+            f"fleet repository at {repo_dir} is invalid or missing hosts/",
             console.EXIT_NEEDS_INPUT,
         )
     agents_root = pathlib.Path(str(cfg.get("agents_root") or ops.probe_agents_root(shared_root))).expanduser()
@@ -178,7 +178,7 @@ def _compute_drift(
     live_agents, conn, warnings = ops.load_live_agents(
         agents_root=agents_root, openbot_config=openbot_config
     )
-    common_text, host_directives = ops.read_fleet_directives(repo_dir, host)
+    fleet_text, host_directives = ops.read_fleet_directives(repo_dir, host)
     if host_doc is None:
         return {
             "registered": False,
@@ -206,7 +206,7 @@ def _compute_drift(
         live = ops.match_live_agent(profile, slug, live_agents)
         mode = str(profile.get("agents_md_mode") or "composed")
         expected_agents_md = ops.compose_agents_md(
-            common_text, host_directives, entry["role_text"], mode=mode
+            fleet_text, host_directives, entry["agent_text"], mode=mode
         )
         if live is None:
             drift_count += 1
@@ -247,7 +247,7 @@ def _compute_drift(
                 "expected_agents_md": expected_agents_md,
                 "live": live,
                 "profile": profile,
-                "role_text": entry["role_text"],
+                "agent_text": entry["agent_text"],
             }
         )
 
@@ -334,7 +334,7 @@ def _strip_internal(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
             {
                 k: v
                 for k, v in item.items()
-                if k not in ("expected_agents_md", "live", "profile", "role_text")
+                if k not in ("expected_agents_md", "live", "profile", "agent_text")
             }
         )
     return cleaned
@@ -460,9 +460,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
                 "ready": False,
                 "status": "fleet_repo_invalid",
                 "ask": (
-                    f"fleet repository at {repo_dir} is missing directives/common.d "
-                    "(or directives/common.md) or hosts/. Clone openbot-fleet or pass "
-                    "--fleet-repo-path <path>"
+                    f"fleet repository at {repo_dir} is invalid or missing hosts/. "
+                    "Clone openbot-fleet or pass --fleet-repo-path <path>"
                 ),
             }
         openbot_cfg_dir = pathlib.Path(str(cfg["openbot_config"])).expanduser()
@@ -752,10 +751,14 @@ def cmd_register(args: argparse.Namespace) -> int:
         host_doc["dokploy_app"] = dokploy_app
 
     try:
-        common_text, host_dir_text = ops.read_fleet_directives(repo_dir, host)
+        fleet_text, host_dir_text = ops.read_fleet_directives(repo_dir, host)
     except ops.FleetError as exc:
         console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
         return exc.exit_code
+
+    existing_by_slug = {entry["slug"]: entry for entry in existing_agents}
+    hosts_root = repo_dir / "hosts"
+    host_dir = hosts_root / host
 
     planned_agents: list[dict[str, Any]] = []
     secret_findings: list[str] = []
@@ -776,12 +779,26 @@ def cmd_register(args: argparse.Namespace) -> int:
         slug = slug_map[agent["id"]]
         raw_md = agent.get("instructions_text") or ""
         mode = "composed"
-        role_body = ops.initial_role_markdown(raw_md, name)
+        existing_entry = existing_by_slug.get(slug)
+        if existing_entry and len(existing_entry["directive_files"]) > 1:
+            agent_text = existing_entry["agent_text"]
+            write_directives = False
+            directive_target: pathlib.Path | None = None
+            warnings.append(
+                f"{slug}@{host}: existing modular directives/ kept ({len(existing_entry['directive_files'])} files)"
+            )
+        else:
+            agent_text = ops.initial_role_markdown(raw_md, name)
+            write_directives = True
+            if existing_entry and existing_entry["directive_files"]:
+                directive_target = existing_entry["directive_files"][0]
+            else:
+                directive_target = host_dir / "agents" / slug / "directives" / "00-role.md"
 
-        if any(ops.secret_matches(val) for val in (role_body, desc, name, title)):
+        if any(ops.secret_matches(val) for val in (agent_text, desc, name, title)):
             secret_findings.append(f"{slug}@{host}")
 
-        rendered_len = len(ops.compose_agents_md(common_text, host_dir_text, role_body, mode=mode))
+        rendered_len = len(ops.compose_agents_md(fleet_text, host_dir_text, agent_text, mode=mode))
         if rendered_len > ops.MAX_AGENTS_MD_CHARS:
             limit_errors.append(
                 f"{slug}@{host} ({rendered_len} > {ops.MAX_AGENTS_MD_CHARS} chars)"
@@ -803,7 +820,9 @@ def cmd_register(args: argparse.Namespace) -> int:
                 "agent_id": agent["id"],
                 "agents_md_mode": mode,
                 "profile": profile_doc,
-                "role_text": role_body,
+                "agent_text": agent_text,
+                "write_directives": write_directives,
+                "directive_target": directive_target,
             }
         )
 
@@ -830,8 +849,6 @@ def cmd_register(args: argparse.Namespace) -> int:
             "stale fleet agent folders kept (pass --prune to remove): " + ", ".join(stale_slugs)
         )
 
-    hosts_root = repo_dir / "hosts"
-    host_dir = hosts_root / host
     if hosts_root.is_symlink() or host_dir.is_symlink() or (host_dir / "agents").is_symlink():
         msg = "fleet hosts/ or host agents/ directory must not be a symlink"
         console.emit(args.json, {"ok": False, "error": msg}, f"error: {msg}")
@@ -852,10 +869,14 @@ def cmd_register(args: argparse.Namespace) -> int:
                     console.emit(args.json, {"ok": False, "error": msg}, f"error: {msg}")
                     return console.EXIT_ERROR
         files.atomic_write_json(host_dir / "host.json", host_doc, private=False)
+        host_directives_dir = host_dir / "directives"
+        if not host_directives_dir.exists():
+            files.atomic_write_text(host_directives_dir / ".gitkeep", "\n", private=False)
         for item in planned_agents:
             agent_dir = host_dir / "agents" / item["slug"]
             files.atomic_write_json(agent_dir / "profile.json", item["profile"], private=False)
-            files.atomic_write_text(agent_dir / "role.md", item["role_text"], private=False)
+            if item["write_directives"] and item["directive_target"] is not None:
+                files.atomic_write_text(item["directive_target"], item["agent_text"], private=False)
         if args.prune:
             for stale in stale_slugs:
                 stale_dir = host_dir / "agents" / stale
@@ -1118,27 +1139,12 @@ def cmd_capture(args: argparse.Namespace) -> int:
         msg = f"run setup first ({cfg.get('error')})"
         console.emit(args.json, {"ok": False, "status": "not_configured", "ask": msg}, f"ASK: {msg}")
         return err
-    if args.include_common and not args.agent:
-        msg = "--include-common requires --agent <slug|id> so one agent is chosen explicitly"
-        console.emit(args.json, {"ok": False, "error": msg}, f"error: {msg}")
-        return console.EXIT_ERROR
     try:
         repo_dir, host, agents_root, openbot_config = _resolve_context(cfg, args.shared_root)
         host_doc, fleet_agents = ops.load_fleet_host(repo_dir, host)
         if host_doc is None:
             raise ops.FleetError(f"host {host} is not registered in openbot-fleet; run register first")
-        if args.include_common and (repo_dir / "directives" / "common.d").is_dir():
-            raise ops.FleetError(
-                "directives/common.d/ is modular; edit the matching fragment file in "
-                "directives/common.d/ and run scripts/render.py --write-common instead "
-                "of --include-common"
-            )
-        common_text, host_directives = ops.read_fleet_directives(repo_dir, host)
-        if args.include_common and host_directives.strip():
-            raise ops.FleetError(
-                f"host {host} has host-specific directives; cannot promote upper block to "
-                "directives/common.md automatically"
-            )
+        fleet_text, host_directives = ops.read_fleet_directives(repo_dir, host)
         live_agents, _, warnings = ops.load_live_agents(
             agents_root=agents_root, openbot_config=openbot_config
         )
@@ -1155,18 +1161,13 @@ def cmd_capture(args: argparse.Namespace) -> int:
         msg = f"no registered agent matches {args.agent!r} on host {host}"
         console.emit(args.json, {"ok": False, "error": msg}, f"error: {msg}")
         return console.EXIT_ERROR
-    if args.include_common and len(matched_entries) > 1:
-        msg = f"--agent {args.agent!r} matched {len(matched_entries)} agents; pass a unique slug or agent_id"
-        console.emit(args.json, {"ok": False, "error": msg}, f"error: {msg}")
-        return console.EXIT_ERROR
 
     expected_upper = "\n\n".join(
-        part.strip() for part in (common_text, host_directives) if part.strip()
+        part.strip() for part in (fleet_text, host_directives) if part.strip()
     )
 
     planned: list[dict[str, Any]] = []
     secret_findings: list[str] = []
-    common_new_text: str | None = None
     errors = 0
 
     for entry in matched_entries:
@@ -1199,20 +1200,38 @@ def cmd_capture(args: argparse.Namespace) -> int:
             desc = desc[: ops.MAX_DESCRIPTION_CHARS]
 
         existing_mode = str(profile.get("agents_md_mode") or "composed")
-        mode, upper, role_body = ops.split_agents_md(raw_md)
+        mode, upper, agent_body = ops.split_agents_md(raw_md)
         if existing_mode == "composed" and mode == "standalone" and not args.allow_standalone:
             errors += 1
             warnings.append(
-                f"{slug}@{host}: # Role Specifics heading missing in live instructions; "
+                f"{slug}@{host}: agent directives marker missing in live instructions; "
                 "refusing to convert composed agent to standalone (pass --allow-standalone to override)"
             )
             continue
-        if not role_body:
+
+        existing_agent_text = entry["agent_text"]
+        if not agent_body and existing_agent_text.strip():
             errors += 1
-            warnings.append(f"{slug}@{host}: live role content is empty, skipped")
+            warnings.append(f"{slug}@{host}: live agent directives are empty, skipped")
             continue
 
-        role_out = role_body.rstrip() + "\n"
+        agent_out = (agent_body.rstrip() + "\n") if agent_body.strip() else ""
+        directives_changed = ops.normalize_text(agent_out) != ops.normalize_text(existing_agent_text)
+        directive_files: list[pathlib.Path] = entry["directive_files"]
+        if directives_changed and len(directive_files) > 1:
+            errors += 1
+            warnings.append(
+                f"{slug}@{host}: agent directives/ has {len(directive_files)} files; "
+                f"edit hosts/{host}/agents/{slug}/directives/ directly"
+            )
+            continue
+
+        target_directive_file = (
+            directive_files[0]
+            if directive_files
+            else (entry["directives_dir"] / "00-role.md")
+        )
+
         name = str(live["name"]).strip()[: ops.MAX_NAME_CHARS] or str(live["id"])[: ops.MAX_NAME_CHARS]
         title = str(live["title"] or "").strip()[: ops.MAX_TITLE_CHARS]
         new_profile = {
@@ -1226,32 +1245,29 @@ def cmd_capture(args: argparse.Namespace) -> int:
         }
 
         if mode == "composed" and ops.normalize_text(upper) != ops.normalize_text(expected_upper):
-            if args.include_common:
-                if ops.secret_matches(upper):
-                    secret_findings.append("directives/common.md")
-                common_new_text = upper.rstrip() + "\n"
-            else:
-                warnings.append(
-                    f"{slug}@{host}: upper directives differ from fleet shared directives; "
-                    "update directives/common.d/ or hosts/<host>/directives.d/ in openbot-fleet"
-                )
+            warnings.append(
+                f"{slug}@{host}: upper directives differ from fleet/host directives; "
+                f"edit directives/ or hosts/{host}/directives/ directly in openbot-fleet"
+            )
 
-        if any(ops.secret_matches(val) for val in (role_out, desc, name, title)):
+        if any(ops.secret_matches(val) for val in (agent_out, desc, name, title)):
             secret_findings.append(f"{slug}@{host}")
 
         changes: list[str] = []
         for field in ("name", "title", "description", "agents_md_mode"):
             if new_profile.get(field) != profile.get(field):
                 changes.append(field)
-        if ops.normalize_text(role_out) != ops.normalize_text(entry["role_text"]):
-            changes.append("role.md")
+        if directives_changed:
+            changes.append("directives")
 
         planned.append(
             {
                 "id": f"{slug}@{host}",
                 "entry": entry,
                 "new_profile": new_profile,
-                "role_out": role_out,
+                "agent_out": agent_out,
+                "directives_changed": directives_changed,
+                "target_directive_file": target_directive_file,
                 "changes": changes,
                 "agents_md_mode": mode,
             }
@@ -1262,13 +1278,13 @@ def cmd_capture(args: argparse.Namespace) -> int:
         console.emit(args.json, {"ok": False, "error": msg}, f"error: {msg}")
         return console.EXIT_ERROR
 
-    common_updated = common_new_text is not None
     captured: list[dict[str, Any]] = []
     for item in planned:
         changes = item["changes"]
         if not args.dry_run and changes:
             files.atomic_write_json(item["entry"]["profile_path"], item["new_profile"], private=False)
-            files.atomic_write_text(item["entry"]["role_path"], item["role_out"], private=False)
+            if item["directives_changed"]:
+                files.atomic_write_text(item["target_directive_file"], item["agent_out"], private=False)
         action = (
             "no_change"
             if not changes
@@ -1283,10 +1299,7 @@ def cmd_capture(args: argparse.Namespace) -> int:
             }
         )
 
-    if common_new_text is not None and not args.dry_run:
-        files.atomic_write_text(repo_dir / "directives" / "common.md", common_new_text, private=False)
-
-    any_written = any(item["changes"] for item in captured) or common_updated
+    any_written = any(item["changes"] for item in captured)
     if not args.dry_run and any_written:
         try:
             ops.run_fleet_check(repo_dir)
@@ -1296,9 +1309,7 @@ def cmd_capture(args: argparse.Namespace) -> int:
 
     commit_result = None
     if args.commit and not args.dry_run and any_written:
-        rel_paths = [f"hosts/{host}"] if any(item["changes"] for item in captured) else []
-        if common_updated:
-            rel_paths.append("directives/common.md")
+        rel_paths = [f"hosts/{host}"]
         try:
             commit_result = ops.git_commit_paths(
                 repo_dir,
@@ -1318,7 +1329,6 @@ def cmd_capture(args: argparse.Namespace) -> int:
         "host": host,
         "captured": captured,
         "changed_count": changed_count,
-        "common_updated": common_updated,
         "commit": commit_result,
         "warnings": warnings,
     }
@@ -1327,8 +1337,6 @@ def cmd_capture(args: argparse.Namespace) -> int:
     for item in captured:
         ch = f" [{', '.join(item['changes'])}]" if item["changes"] else ""
         lines.append(f"  - {item['id']}: {item['action']}{ch}")
-    if common_updated:
-        lines.append(f"  - directives/common.md: {'would_update' if args.dry_run else 'updated'}")
     for warn in warnings:
         lines.append(f"  warn: {warn}")
     console.emit(args.json, payload, "\n".join(lines))
@@ -1380,7 +1388,7 @@ def cmd_leave(args: argparse.Namespace) -> int:
                 "status": "unregistered_live",
                 "live": live,
                 "profile": {"agents_md_mode": "standalone"},
-                "role_text": "",
+                "agent_text": "",
             }
             for live in report["live_list"]
         ]
@@ -1395,7 +1403,7 @@ def cmd_leave(args: argparse.Namespace) -> int:
         mode = str((item.get("profile") or {}).get("agents_md_mode") or "composed")
         detached = ops.detach_agents_md(
             live_text,
-            str(item.get("role_text") or ""),
+            str(item.get("agent_text") or ""),
             mode=mode,
             keep_live_directives=bool(args.keep_live_directives),
         )
@@ -1624,7 +1632,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_cap = sub.add_parser("capture", help=COMMANDS["capture"])
     add_common(p_cap)
     p_cap.add_argument("--agent", default="")
-    p_cap.add_argument("--include-common", action="store_true")
     p_cap.add_argument("--allow-standalone", action="store_true")
     p_cap.add_argument("--commit", action="store_true")
     p_cap.add_argument("--git-name", default="")

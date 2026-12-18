@@ -212,13 +212,13 @@ class FleetSyncSelftest(unittest.TestCase):
         self.openbot_config.mkdir(parents=True)
 
         self.fleet_repo = self.tmp / "openbot-fleet"
-        (self.fleet_repo / "directives" / "common.d").mkdir(parents=True)
+        (self.fleet_repo / "directives").mkdir(parents=True)
         (self.fleet_repo / "hosts").mkdir(parents=True)
-        (self.fleet_repo / "directives" / "common.d" / "00-base.md").write_text(
+        (self.fleet_repo / "directives" / "00-base.md").write_text(
             "# Standing Directives\n\n- Follow shared behavior directives.\n",
             encoding="utf-8",
         )
-        (self.fleet_repo / "directives" / "common.d" / "10-disabled.md").write_text(
+        (self.fleet_repo / "directives" / "10-disabled.md").write_text(
             "---\nenabled: false\nreason: disabled in test\n---\n\n# Disabled Block\n\n- Should not appear.\n",
             encoding="utf-8",
         )
@@ -273,7 +273,17 @@ class FleetSyncSelftest(unittest.TestCase):
         )
 
     def test_unit_helpers(self) -> None:
-        # split_agents_md ignores # Role Specifics inside nested (4-backtick) and tilde fenced blocks
+        # split_agents_md prefers AGENT_MARKER and ignores markers/headings inside fenced blocks
+        marked_doc = (
+            f"{ops.MANAGED_HEADER}\n\n# Common\n\n````markdown\n{ops.AGENT_MARKER}\n````\n\n"
+            f"{ops.AGENT_MARKER}\n\n# Custom Agent Heading\n\n- Agent bullet.\n"
+        )
+        m_mode, m_upper, m_agent = ops.split_agents_md(marked_doc)
+        self.assertEqual(m_mode, "composed")
+        self.assertIn("# Common", m_upper)
+        self.assertTrue(m_agent.startswith("# Custom Agent Heading"))
+
+        # split_agents_md falls back to # Role Specifics for legacy pre-marker docs
         doc = (
             "# Common\n\n````markdown\n```python\n# Role Specifics: Inside Nested\n```\n"
             "# Role Specifics: Still Nested\n````\n\n~~~text\n# Role Specifics: Tilde\n~~~\n\n"
@@ -284,6 +294,16 @@ class FleetSyncSelftest(unittest.TestCase):
         self.assertIn("# Role Specifics: Still Nested", upper)
         self.assertIn("# Role Specifics: Tilde", upper)
         self.assertTrue(role.startswith("# Role Specifics: Real"))
+
+        # render_fragments_dir sorts recursively by leading numeric prefix (2- before 05-group/ before 10-)
+        nested_dir = self.tmp / "nested-directives"
+        (nested_dir / "05-group").mkdir(parents=True)
+        (nested_dir / "2-early.md").write_text("# Early\n", encoding="utf-8")
+        (nested_dir / "05-group" / "00-sub.md").write_text("# Sub\n", encoding="utf-8")
+        (nested_dir / "10-late.md").write_text("# Late\n", encoding="utf-8")
+        nested_rendered = ops.render_fragments_dir(nested_dir)
+        self.assertLess(nested_rendered.index("# Early"), nested_rendered.index("# Sub"))
+        self.assertLess(nested_rendered.index("# Sub"), nested_rendered.index("# Late"))
 
         # redact_lines masks full multiline PEM key bodies, not just BEGIN header
         pem_hdr = "-----BEGIN " + "PRIVATE KEY-----"
@@ -312,10 +332,10 @@ class FleetSyncSelftest(unittest.TestCase):
             "# Role Specifics: Empty\n\n- Role details go here.\n",
         )
 
-        # detach_agents_md strips managed header & shared directives unless kept
+        # detach_agents_md strips managed header, agent marker & shared directives unless kept
         composed_live = (
             f"{ops.MANAGED_HEADER}\n\n# Standing Directives\n\n- Shared.\n\n"
-            "# Role Specifics: Alice\n\n- Role only.\n"
+            f"{ops.AGENT_MARKER}\n\n# Role Specifics: Alice\n\n- Role only.\n"
         )
         self.assertEqual(
             ops.detach_agents_md(composed_live, "# Role Specifics: Alice\n\n- Fallback.\n"),
@@ -328,14 +348,15 @@ class FleetSyncSelftest(unittest.TestCase):
         )
         self.assertIsNotNone(kept)
         self.assertNotIn(ops.MANAGED_HEADER, kept or "")
+        self.assertNotIn(ops.AGENT_MARKER, kept or "")
         self.assertIn("# Standing Directives", kept or "")
         self.assertIn("# Role Specifics: Alice", kept or "")
 
         # resolve_fleet_repo does NOT scan sibling agent workspaces and blocks relative '..' escapes
         ws_a = self.agents_root / "agent-a" / "developer" / "openbot-fleet"
-        (ws_a / "directives" / "common.d").mkdir(parents=True)
+        (ws_a / "directives").mkdir(parents=True)
         (ws_a / "hosts").mkdir(parents=True)
-        (ws_a / "directives" / "common.d" / "00-base.md").write_text("# Sibling\n", encoding="utf-8")
+        (ws_a / "directives" / "00-base.md").write_text("# Sibling\n", encoding="utf-8")
 
         ws_b_skill = self.agents_root / "agent-b" / ".agents" / "skills" / "fleet-sync"
         ws_b_skill.mkdir(parents=True)
@@ -544,20 +565,24 @@ class FleetSyncSelftest(unittest.TestCase):
         self.assertIn("apply", reg["next"])
         host_json = json.loads((self.fleet_repo / "hosts" / "alpha-host" / "host.json").read_text(encoding="utf-8"))
         self.assertEqual(host_json.get("dokploy_app"), "alpha-app")
+        self.assertTrue((self.fleet_repo / "hosts" / "alpha-host" / "directives" / ".gitkeep").is_file())
+        self.assertTrue(
+            (self.fleet_repo / "hosts" / "alpha-host" / "agents" / "alice" / "directives" / "00-role.md").is_file()
+        )
 
         # Re-register without --force is refused with structured error
         res_dup = self.run_skill("register", "--shared-root", str(self.shared), "--json")
         self.assertEqual(res_dup.returncode, 1)
         self.assertIn("error", json.loads(res_dup.stdout))
 
-        # Edit common.d in fleet + add host directives.d -> apply
-        (self.fleet_repo / "directives" / "common.d" / "00-base.md").write_text(
+        # Edit fleet directives/ + add nested host directives/ -> apply
+        (self.fleet_repo / "directives" / "00-base.md").write_text(
             "# Standing Directives\n\n- Updated fleet-wide rule.\n",
             encoding="utf-8",
         )
-        host_dir_d = self.fleet_repo / "hosts" / "alpha-host" / "directives.d"
+        host_dir_d = self.fleet_repo / "hosts" / "alpha-host" / "directives" / "10-group"
         host_dir_d.mkdir(parents=True)
-        (host_dir_d / "10-host.md").write_text(
+        (host_dir_d / "00-host.md").write_text(
             "# Host Rules\n\n- Alpha host extra rule.\n",
             encoding="utf-8",
         )
@@ -648,12 +673,12 @@ class FleetSyncSelftest(unittest.TestCase):
 
         # register --force preserves dokploy_app and --prune removes stale folders
         stale_dir = self.fleet_repo / "hosts" / "alpha-host" / "agents" / "stale-ghost"
-        stale_dir.mkdir(parents=True)
+        (stale_dir / "directives").mkdir(parents=True)
         (stale_dir / "profile.json").write_text(
             json.dumps({"schema": 1, "slug": "stale-ghost", "name": "Ghost", "title": "", "description": "Old."}),
             encoding="utf-8",
         )
-        (stale_dir / "role.md").write_text("# Old\n", encoding="utf-8")
+        (stale_dir / "directives" / "00-role.md").write_text("# Old\n", encoding="utf-8")
 
         # Partial Local scripts off: CLAUDE.md file fallback + blocked profile update
         self.state.add_agent(
@@ -673,7 +698,7 @@ class FleetSyncSelftest(unittest.TestCase):
         host_json_after = json.loads((self.fleet_repo / "hosts" / "alpha-host" / "host.json").read_text(encoding="utf-8"))
         self.assertEqual(host_json_after.get("dokploy_app"), "alpha-app")
 
-        delta_role = self.fleet_repo / "hosts" / "alpha-host" / "agents" / "delta" / "role.md"
+        delta_role = self.fleet_repo / "hosts" / "alpha-host" / "agents" / "delta" / "directives" / "00-role.md"
         self.assertTrue(delta_role.is_file())
         delta_role.write_text("Updated delta role.\n", encoding="utf-8")
         res_delta = self.run_skill("apply", "--shared-root", str(self.shared), "--agent", "delta", "--json")
@@ -685,7 +710,7 @@ class FleetSyncSelftest(unittest.TestCase):
         doc = json.loads(alice_profile.read_text(encoding="utf-8"))
         doc["title"] = "Principal QA"
         alice_profile.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
-        alice_role = self.fleet_repo / "hosts" / "alpha-host" / "agents" / "alice" / "role.md"
+        alice_role = self.fleet_repo / "hosts" / "alpha-host" / "agents" / "alice" / "directives" / "00-role.md"
         orig_alice_role = alice_role.read_text(encoding="utf-8")
         alice_role.write_text(orig_alice_role + "- Partial failure check.\n", encoding="utf-8")
         res_partial = self.run_skill("apply", "--shared-root", str(self.shared), "--agent", "alice", "--json")
@@ -720,7 +745,7 @@ class FleetSyncSelftest(unittest.TestCase):
         self.state.agents["agent-alpha01"]["title"] = "Staff QA"
         self.state.agents["agent-alpha01"]["name"] = "Alice Ren"
         (self.agents_root / "agent-alpha01" / "AGENTS.md").write_text(
-            "# Common\n\n# Role Specifics: Alice\n\n- Captured role edit.\n",
+            f"{ops.MANAGED_HEADER}\n\n# Common\n\n{ops.AGENT_MARKER}\n\n# Role Specifics: Alice\n\n- Captured role edit.\n",
             encoding="utf-8",
         )
         self.state.write_db()
@@ -737,9 +762,28 @@ class FleetSyncSelftest(unittest.TestCase):
         self.assertEqual(captured_profile["name"], "Alice Ren")
         self.assertIn("- Captured role edit.", alice_role.read_text(encoding="utf-8"))
 
+        # Multi-file agent directives/: capture refuses changed instructions, allows profile-only change
+        alice_extra = alice_role.parent / "10-extra.md"
+        alice_extra.write_text("# Extra\n\n- Extra bullet.\n", encoding="utf-8")
+        self.assertEqual(self.run_skill("apply", "--shared-root", str(self.shared), "--agent", "alice", "--json").returncode, 0)
+        self.state.agents["agent-alpha01"]["title"] = "Principal QA"
+        self.state.write_db()
+        res_multi_profile = self.run_skill("capture", "--shared-root", str(self.shared), "--agent", "alice", "--json")
+        self.assertEqual(res_multi_profile.returncode, 0, res_multi_profile.stdout + res_multi_profile.stderr)
+        self.assertEqual(json.loads(alice_profile.read_text(encoding="utf-8"))["title"], "Principal QA")
+
+        live_alice_md = (self.agents_root / "agent-alpha01" / "AGENTS.md").read_text(encoding="utf-8")
+        (self.agents_root / "agent-alpha01" / "AGENTS.md").write_text(
+            live_alice_md + "\n- Uncaptured inline edit.\n", encoding="utf-8"
+        )
+        res_multi_refused = self.run_skill("capture", "--shared-root", str(self.shared), "--agent", "alice", "--json")
+        self.assertEqual(res_multi_refused.returncode, 1)
+        self.assertTrue(any("2 files" in w for w in json.loads(res_multi_refused.stdout)["warnings"]))
+        alice_extra.unlink()
+
         # capture refuses composed -> standalone without --allow-standalone, allows with --allow-standalone
         (self.agents_root / "agent-alpha01" / "AGENTS.md").write_text(
-            "# No Role Specifics Heading\n\n- Flat instructions.\n", encoding="utf-8"
+            "# No Marker Heading\n\n- Flat instructions.\n", encoding="utf-8"
         )
         res_no_std = self.run_skill("capture", "--shared-root", str(self.shared), "--agent", "alice", "--json")
         self.assertEqual(res_no_std.returncode, 1)
@@ -748,13 +792,6 @@ class FleetSyncSelftest(unittest.TestCase):
         )
         self.assertEqual(res_std.returncode, 0, res_std.stdout + res_std.stderr)
         self.assertEqual(json.loads(alice_profile.read_text(encoding="utf-8"))["agents_md_mode"], "standalone")
-
-        # capture --include-common refuses when directives/common.d/ exists
-        res_inc = self.run_skill(
-            "capture", "--shared-root", str(self.shared), "--agent", "alice", "--include-common", "--json"
-        )
-        self.assertEqual(res_inc.returncode, 1)
-        self.assertIn("error", json.loads(res_inc.stdout))
 
         # Unregister requires --yes (without --yes it stays dry-run)
         res_unreg_dry = self.run_skill("unregister", "--shared-root", str(self.shared), "--json")
@@ -828,9 +865,11 @@ class FleetSyncSelftest(unittest.TestCase):
         alice_after = (self.agents_root / "agent-alpha01" / "AGENTS.md").read_text(encoding="utf-8")
         bob_after = (self.agents_root / "agent-beta02" / "AGENTS.md").read_text(encoding="utf-8")
         self.assertNotIn(ops.MANAGED_HEADER, alice_after)
+        self.assertNotIn(ops.AGENT_MARKER, alice_after)
         self.assertNotIn("# Standing Directives", alice_after)
         self.assertIn("# Role Specifics: Alice", alice_after)
         self.assertNotIn(ops.MANAGED_HEADER, bob_after)
+        self.assertNotIn(ops.AGENT_MARKER, bob_after)
         self.assertNotIn("# Standing Directives", bob_after)
         self.assertIn("Custom standalone instructions", bob_after)
         self.assertTrue(any("push origin main" in step for step in payload["next"]))
