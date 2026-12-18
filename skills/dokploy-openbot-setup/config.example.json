@@ -1,0 +1,13 @@
+{
+  "panel_url": "https://dokploy.example.com",
+  "api_key_env": "DOKPLOY_API_KEY",
+  "project": "Open Bot",
+  "environment": "",
+  "provider": "",
+  "service_name": "openbot",
+  "container_work_dir": "<container-work-dir>",
+  "template_owner": "<owner>",
+  "template_repository": "<template-repo>",
+  "branch": "main",
+  "compose_type": "docker-compose"
+}

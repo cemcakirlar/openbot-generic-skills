@@ -26,6 +26,11 @@ releases for now.
   OpenBot identifiers, and leaked host config values.
 - **Pilot & Hindsight skills**:
   - `dokploy-panel-access` (`2.0.0`, `order: 10`)
+  - `dokploy-openbot-setup` (`1.0.0`, `order: 15`): provision, deploy,
+    register (stdin one-time claim), inspect (`host-status`), rename, and
+    delete containerized OpenBot hosts on Dokploy using `openbot_skillkit`
+    and `integrations.dokploy` (`resolve_project`, `resolve_environment`,
+    `resolve_provider`, `find_compose`, `compose_names`).
   - `hindsight-setup` (`1.0.0`, `order: 20`)
   - `hindsight-memory` (`1.0.0`, `order: 30`)
   - `hindsight-value-check` (`1.0.0`, `order: 40`)

@@ -55,3 +55,75 @@ class Api:
         if not isinstance(payload, dict):
             raise ValueError("payload must be a JSON object")
         return self._request("POST", endpoint, payload=payload)
+
+
+class DokployResolutionError(RuntimeError):
+    """Requested Dokploy project, environment, or GitHub provider is missing/ambiguous."""
+
+
+def resolve_project(api: Api, wanted: str) -> dict[str, Any]:
+    projects = api.get("project.all") or []
+    target = wanted.strip()
+    for project in projects:
+        if project.get("projectId") == target or str(project.get("name") or "").lower() == target.lower():
+            return project
+    names = ", ".join(f"{p.get('name')} ({p.get('projectId')})" for p in projects) or "none"
+    raise DokployResolutionError(f"no project matches '{wanted}'. On the panel: {names}")
+
+
+def resolve_environment(project: dict[str, Any], wanted: str | None = None) -> dict[str, Any]:
+    environments = project.get("environments") or []
+    if not environments:
+        raise DokployResolutionError(f"project '{project.get('name')}' has no environment")
+    if wanted:
+        target = wanted.strip()
+        for environment in environments:
+            if (
+                str(environment.get("name") or "").lower() == target.lower()
+                or environment.get("environmentId") == target
+            ):
+                return environment
+        names = ", ".join(str(e.get("name") or "") for e in environments)
+        raise DokployResolutionError(f"no environment '{wanted}'. Present: {names}")
+    for environment in environments:
+        if environment.get("isDefault"):
+            return environment
+    return environments[0]
+
+
+def resolve_provider(api: Api, wanted: str | None = None) -> dict[str, Any]:
+    providers = api.get("github.githubProviders") or []
+    if not providers:
+        raise DokployResolutionError("no GitHub provider on this panel")
+    if wanted:
+        target = wanted.strip()
+        for provider in providers:
+            git_provider = provider.get("gitProvider") or {}
+            if (
+                provider.get("githubId") == target
+                or str(git_provider.get("name") or "").lower() == target.lower()
+            ):
+                return provider
+        names = ", ".join(str((p.get("gitProvider") or {}).get("name") or "") for p in providers)
+        raise DokployResolutionError(f"no GitHub provider '{wanted}'. Present: {names}")
+    if len(providers) == 1:
+        return providers[0]
+    names = ", ".join(str((p.get("gitProvider") or {}).get("name") or "") for p in providers)
+    raise DokployResolutionError(f"several GitHub providers, pass --provider. Present: {names}")
+
+
+def find_compose(project: dict[str, Any], name: str) -> dict[str, Any] | None:
+    target = name.strip().lower()
+    for environment in project.get("environments") or []:
+        for compose in environment.get("compose") or []:
+            if str(compose.get("name") or "").lower() == target:
+                return compose
+    return None
+
+
+def compose_names(project: dict[str, Any]) -> list[str]:
+    return [
+        str(compose.get("name") or "").lower()
+        for environment in project.get("environments") or []
+        for compose in environment.get("compose") or []
+    ]

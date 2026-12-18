@@ -819,6 +819,42 @@ class NetTests(unittest.TestCase):
         self.assertFalse(valid_endpoint("project"))
         self.assertFalse(valid_endpoint("../etc.passwd"))
 
+    def test_dokploy_resolution_helpers(self) -> None:
+        from openbot_skillkit.integrations import dokploy as dokploy_mod
+
+        class FakeApi:
+            def get(self, endpoint: str, **_kwargs: Any) -> Any:
+                if endpoint == "project.all":
+                    return [
+                        {
+                            "projectId": "p1",
+                            "name": "Open Bot",
+                            "environments": [
+                                {"environmentId": "e1", "name": "staging", "isDefault": False, "compose": []},
+                                {
+                                    "environmentId": "e2",
+                                    "name": "production",
+                                    "isDefault": True,
+                                    "compose": [{"composeId": "c1", "name": "host-one"}],
+                                },
+                            ],
+                        }
+                    ]
+                if endpoint == "github.githubProviders":
+                    return [{"githubId": "gh-1", "gitProvider": {"name": "demo"}}]
+                return []
+
+        fake: Any = FakeApi()
+        project = dokploy_mod.resolve_project(fake, "open bot")
+        self.assertEqual(project["projectId"], "p1")
+        self.assertEqual(dokploy_mod.resolve_environment(project)["environmentId"], "e2")
+        self.assertEqual(dokploy_mod.resolve_environment(project, "staging")["environmentId"], "e1")
+        self.assertEqual(dokploy_mod.resolve_provider(fake)["githubId"], "gh-1")
+        self.assertEqual(dokploy_mod.find_compose(project, "HOST-ONE")["composeId"], "c1")
+        self.assertEqual(dokploy_mod.compose_names(project), ["host-one"])
+        with self.assertRaises(dokploy_mod.DokployResolutionError):
+            dokploy_mod.resolve_project(fake, "missing")
+
 
 class SqliteTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -1078,6 +1114,7 @@ class InstallTests(unittest.TestCase):
             [item["slug"] for item in catalog],
             [
                 "dokploy-panel-access",
+                "dokploy-openbot-setup",
                 "hindsight-setup",
                 "hindsight-memory",
                 "hindsight-value-check",
@@ -1109,7 +1146,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(payload["status"], "not_installed")
         self.assertFalse(payload["ready"])
         self.assertEqual(payload["skills_installed_by_bootstrap"], [])
-        self.assertEqual(payload["recommended_install_order"], ["dokploy-panel-access", "hindsight-setup", "hindsight-memory", "hindsight-value-check"])
+        self.assertEqual(payload["recommended_install_order"], ["dokploy-panel-access", "dokploy-openbot-setup", "hindsight-setup", "hindsight-memory", "hindsight-value-check"])
         self.assertEqual(payload["skills"][0]["slug"], "dokploy-panel-access")
         self.assertIn("get", payload["skills"][0]["commands"])
         self.assertIn("setup", payload["skills"][0]["commands"])
@@ -1132,7 +1169,7 @@ class InstallTests(unittest.TestCase):
         self.assertTrue(payload["skillkit"]["up_to_date"])
         self.assertEqual(payload["skillkit"]["skillkit_api"], 1)
         self.assertEqual(payload["skills_installed_by_bootstrap"], [])
-        self.assertEqual(payload["recommended_install_order"], ["dokploy-panel-access", "hindsight-setup", "hindsight-memory", "hindsight-value-check"])
+        self.assertEqual(payload["recommended_install_order"], ["dokploy-panel-access", "dokploy-openbot-setup", "hindsight-setup", "hindsight-memory", "hindsight-value-check"])
         config_file = self.shared / "openbot-config" / "skills" / "openbot-generic-skills" / "config.json"
         manifest_file = self.shared / "openbot-config" / "skills" / "openbot-generic-skills" / "manifest.json"
         self.assertTrue(config_file.is_file())
@@ -1186,7 +1223,7 @@ class InstallTests(unittest.TestCase):
                 "selftest",
             },
         )
-        self.assertEqual(described["recommended_install_order"], ["dokploy-panel-access", "hindsight-setup", "hindsight-memory", "hindsight-value-check"])
+        self.assertEqual(described["recommended_install_order"], ["dokploy-panel-access", "dokploy-openbot-setup", "hindsight-setup", "hindsight-memory", "hindsight-value-check"])
         self.assertEqual(described["config_keys"], ["repo_url", "repo_path"])
         self.assertEqual(described["install_guidance"]["method"], "openbot-local-skill-tools")
         self.assertEqual(described["skillkit"]["source"], "repo")
@@ -1210,7 +1247,7 @@ class InstallTests(unittest.TestCase):
         proc = run("catalog", "--json")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         catalog = json.loads(proc.stdout)
-        self.assertEqual(catalog["recommended_install_order"], ["dokploy-panel-access", "hindsight-setup", "hindsight-memory", "hindsight-value-check"])
+        self.assertEqual(catalog["recommended_install_order"], ["dokploy-panel-access", "dokploy-openbot-setup", "hindsight-setup", "hindsight-memory", "hindsight-value-check"])
         self.assertIn("get", catalog["skills"][0]["commands"])
         self.assertEqual(catalog["skills_installed_by_bootstrap"], [])
         self.assertEqual(catalog["install_guidance"]["method"], "openbot-local-skill-tools")
@@ -1218,6 +1255,7 @@ class InstallTests(unittest.TestCase):
         self.assertIn("absolute_path", catalog["skills"][0])
         self.assertEqual([item["slug"] for item in catalog["skills"]], [
             "dokploy-panel-access",
+            "dokploy-openbot-setup",
             "hindsight-setup",
             "hindsight-memory",
             "hindsight-value-check",
@@ -1226,6 +1264,7 @@ class InstallTests(unittest.TestCase):
             {item["slug"]: item["order"] for item in catalog["skills"]},
             {
                 "dokploy-panel-access": 10,
+                "dokploy-openbot-setup": 15,
                 "hindsight-setup": 20,
                 "hindsight-memory": 30,
                 "hindsight-value-check": 40,
@@ -1264,6 +1303,7 @@ class InstallTests(unittest.TestCase):
         availability = json.loads(proc.stdout)
         self.assertTrue(availability["ok"])
         self.assertEqual(availability["not_installed_slugs"], [
+            "dokploy-openbot-setup",
             "hindsight-setup",
             "hindsight-memory",
             "hindsight-value-check",
@@ -1273,6 +1313,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(availability["other_installed_slugs"], ["some-other-skill"])
         self.assertEqual(availability["recommended_install_order"], [
             "dokploy-panel-access",
+            "dokploy-openbot-setup",
             "hindsight-setup",
             "hindsight-memory",
             "hindsight-value-check",
@@ -1282,9 +1323,10 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("| # | Skill | Version | Install state | Description |", proc.stdout)
         self.assertIn("| 1 | dokploy-panel-access | 2.0.0 | installed from a different source", proc.stdout)
-        self.assertIn("| 2 | hindsight-setup | 1.0.0 | not installed |", proc.stdout)
-        self.assertIn("| 3 | hindsight-memory | 1.0.0 | not installed |", proc.stdout)
-        self.assertIn("| 4 | hindsight-value-check | 1.0.0 | not installed |", proc.stdout)
+        self.assertIn("| 2 | dokploy-openbot-setup | 1.0.0 | not installed |", proc.stdout)
+        self.assertIn("| 3 | hindsight-setup | 1.0.0 | not installed |", proc.stdout)
+        self.assertIn("| 4 | hindsight-memory | 1.0.0 | not installed |", proc.stdout)
+        self.assertIn("| 5 | hindsight-value-check | 1.0.0 | not installed |", proc.stdout)
         self.assertIn("other installed skills outside this repo:", proc.stdout)
         self.assertIn("| some-other-skill | 1 |", proc.stdout)
         self.assertNotIn("dokploy-panel-access, hindsight", proc.stdout)
@@ -1320,9 +1362,10 @@ class InstallTests(unittest.TestCase):
         self.assertIn("skill install method: OpenBot local skill tools only", proc.stdout)
         self.assertIn("| # | Skill | Version | Description |", proc.stdout)
         self.assertIn("| 1 | dokploy-panel-access | 2.0.0 |", proc.stdout)
-        self.assertIn("| 2 | hindsight-setup | 1.0.0 |", proc.stdout)
-        self.assertIn("| 3 | hindsight-memory | 1.0.0 |", proc.stdout)
-        self.assertIn("| 4 | hindsight-value-check | 1.0.0 |", proc.stdout)
+        self.assertIn("| 2 | dokploy-openbot-setup | 1.0.0 |", proc.stdout)
+        self.assertIn("| 3 | hindsight-setup | 1.0.0 |", proc.stdout)
+        self.assertIn("| 4 | hindsight-memory | 1.0.0 |", proc.stdout)
+        self.assertIn("| 5 | hindsight-value-check | 1.0.0 |", proc.stdout)
         self.assertIn("install-guide <slug>", proc.stdout)
         self.assertIn("refresh-guide <slug>", proc.stdout)
         self.assertIn("repo url:", proc.stdout)

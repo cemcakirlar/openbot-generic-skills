@@ -31,6 +31,7 @@ openbot-generic-skills/
 │   └── integrations/                # dokploy.py panel client, hindsight.py API/bank helpers
 ├── skills/
 │   ├── dokploy-panel-access/        # Dokploy API skill
+│   ├── dokploy-openbot-setup/       # OpenBot host compose lifecycle on Dokploy
 │   ├── hindsight-setup/             # operator onboarding + checklist/template
 │   ├── hindsight-memory/            # agent memory behavior, bank from AGENTS.md
 │   └── hindsight-value-check/       # read-only memory quality/cost audit
@@ -330,6 +331,7 @@ individual steps also work on their own:
 ```bash
 python3 -m unittest discover -s tests -v
 python3 skills/dokploy-panel-access/scripts/skill.py selftest
+python3 skills/dokploy-openbot-setup/scripts/skill.py selftest
 python3 skills/hindsight-memory/scripts/skill.py selftest
 python3 skills/hindsight-setup/scripts/skill.py selftest
 python3 skills/hindsight-value-check/scripts/skill.py selftest
