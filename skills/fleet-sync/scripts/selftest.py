@@ -297,6 +297,21 @@ class FleetSyncSelftest(unittest.TestCase):
         with self.assertRaises(ops.FleetError):
             ops.parse_fragment("---\nenabled: false\n\n# Unclosed heading\n")
 
+        # initial_role_markdown wraps legacy instructions under # Role Specifics: <Name>
+        legacy_with_h1 = "<!-- openbot-fleet:managed -->\n\n# Letticia\n\n## Hindsight memory\n\n- Keep notes.\n"
+        self.assertEqual(
+            ops.initial_role_markdown(legacy_with_h1, "Letticia"),
+            "# Role Specifics: Letticia\n\n## Hindsight memory\n\n- Keep notes.\n",
+        )
+        self.assertEqual(
+            ops.initial_role_markdown("Plain body only.\n", "Bob"),
+            "# Role Specifics: Bob\n\nPlain body only.\n",
+        )
+        self.assertEqual(
+            ops.initial_role_markdown("", "Empty"),
+            "# Role Specifics: Empty\n\n- Role details go here.\n",
+        )
+
         # resolve_fleet_repo does NOT scan sibling agent workspaces and blocks relative '..' escapes
         ws_a = self.agents_root / "agent-a" / "developer" / "openbot-fleet"
         (ws_a / "directives" / "common.d").mkdir(parents=True)
@@ -409,6 +424,43 @@ class FleetSyncSelftest(unittest.TestCase):
         self.assertEqual(res_unconf.returncode, 3, res_unconf.stdout)
         self.assertEqual(json.loads(res_unconf.stdout)["status"], "not_verified")
 
+        # Without --host, setup deterministically resolves host slug from openbot-team-server-v2.json
+        team_store = self.openbot_config / "openbot-team-server-v2.json"
+        team_store.write_text(
+            json.dumps(
+                {
+                    "version": 2,
+                    "activeAccountId": "acct-home",
+                    "hosts": [
+                        {
+                            "version": 1,
+                            "serverId": "srv-home",
+                            "serverName": "Home Server",
+                            "members": [{"id": "m-1", "role": "owner", "accountId": "acct-home"}],
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        res_auto_host = self.run_skill(
+            "setup",
+            "--shared-root",
+            str(self.shared),
+            "--fleet-repo-path",
+            str(self.fleet_repo),
+            "--agents-root",
+            str(self.agents_root),
+            "--openbot-config",
+            str(self.openbot_config),
+            "--dry-run",
+            "--json",
+        )
+        self.assertEqual(res_auto_host.returncode, 0, res_auto_host.stdout + res_auto_host.stderr)
+        auto_payload = json.loads(res_auto_host.stdout)
+        self.assertEqual(auto_payload["host"], "home-server")
+        self.assertEqual(auto_payload["host_source"], "openbot-team-server")
+
         res = self.run_skill(
             "setup",
             "--shared-root",
@@ -446,6 +498,11 @@ class FleetSyncSelftest(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
+        # Re-running setup without --host preserves already configured host slug
+        res_recheck = self.run_skill("setup", "--shared-root", str(self.shared), "--dry-run", "--json")
+        self.assertEqual(res_recheck.returncode, 0, res_recheck.stdout + res_recheck.stderr)
+        self.assertEqual(json.loads(res_recheck.stdout)["host"], "alpha-host")
+
         res = self.run_skill("verify", "--shared-root", str(self.shared), "--json")
         self.assertEqual(res.returncode, 3, res.stdout)
         self.assertEqual(json.loads(res.stdout)["status"], "not_verified")
@@ -464,7 +521,8 @@ class FleetSyncSelftest(unittest.TestCase):
         self.assertEqual(len(reg["agents"]), 2)
         modes = {a["id"]: a["agents_md_mode"] for a in reg["agents"]}
         self.assertEqual(modes["alice@alpha-host"], "composed")
-        self.assertEqual(modes["bob@alpha-host"], "standalone")
+        self.assertEqual(modes["bob@alpha-host"], "composed")
+        self.assertIn("apply", reg["next"])
         host_json = json.loads((self.fleet_repo / "hosts" / "alpha-host" / "host.json").read_text(encoding="utf-8"))
         self.assertEqual(host_json.get("dokploy_app"), "alpha-app")
 
@@ -533,8 +591,21 @@ class FleetSyncSelftest(unittest.TestCase):
         self.assertEqual(self.state.agents["agent-alpha01"]["title"], "Lead QA")
 
         bob_md = (self.agents_root / "agent-beta02" / "AGENTS.md").read_text(encoding="utf-8")
-        self.assertNotIn("Updated fleet-wide rule.", bob_md)
+        self.assertIn("Updated fleet-wide rule.", bob_md)
+        self.assertIn("Alpha host extra rule.", bob_md)
+        self.assertIn("# Role Specifics: Bob", bob_md)
         self.assertIn("Custom standalone instructions", bob_md)
+
+        # Explicit later opt-out: owner changes Bob's profile.json to standalone -> apply stops injecting common.d
+        bob_profile = self.fleet_repo / "hosts" / "alpha-host" / "agents" / "bob" / "profile.json"
+        bdoc = json.loads(bob_profile.read_text(encoding="utf-8"))
+        bdoc["agents_md_mode"] = "standalone"
+        bob_profile.write_text(json.dumps(bdoc, indent=2) + "\n", encoding="utf-8")
+        res_bob_optout = self.run_skill("apply", "--shared-root", str(self.shared), "--agent", "bob", "--json")
+        self.assertEqual(res_bob_optout.returncode, 0, res_bob_optout.stdout + res_bob_optout.stderr)
+        bob_md_standalone = (self.agents_root / "agent-beta02" / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertNotIn("Updated fleet-wide rule.", bob_md_standalone)
+        self.assertIn("Custom standalone instructions", bob_md_standalone)
 
         res = self.run_skill("verify", "--shared-root", str(self.shared), "--json")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)

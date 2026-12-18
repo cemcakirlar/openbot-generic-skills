@@ -7,7 +7,6 @@ import json
 import os
 import pathlib
 import re
-import socket
 import subprocess
 import sys
 import urllib.parse
@@ -84,10 +83,13 @@ def require_agent_slug(slug: str) -> str:
     return slug
 
 
-def default_host_slug() -> str:
-    raw = socket.gethostname().split(".", 1)[0]
-    slug = slugify(raw, min_len=2, max_len=31)
-    return slug if HOST_SLUG_RE.match(slug) else ""
+def default_host_slug(
+    openbot_config: str | os.PathLike[str] | None = None,
+    *,
+    shared_root: str | os.PathLike[str] | None = None,
+) -> str:
+    slug, _ = skill_paths.detect_server_name(openbot_config, shared_root=shared_root)
+    return slug
 
 
 def default_os_name() -> str:
@@ -113,28 +115,14 @@ def probe_openbot_config(
     home: Path | None = None,
     platform: str | None = None,
 ) -> str:
-    env = os.environ if environ is None else environ
-    override = env.get("OPENBOT_CONFIG_DIR", "").strip()
-    if override:
-        return str(Path(override).expanduser())
-    plat = (platform or sys.platform).lower()
-    home_dir = home if home is not None else Path.home()
-    candidates: list[Path] = []
-    if plat == "darwin":
-        candidates.append(home_dir / "Library" / "Application Support" / "OpenBot")
-    elif plat.startswith("win"):
-        appdata = env.get("APPDATA", "").strip()
-        if appdata:
-            candidates.append(Path(appdata).expanduser() / "OpenBot")
-        candidates.append(home_dir / "AppData" / "Roaming" / "OpenBot")
-    xdg = env.get("XDG_CONFIG_HOME", "").strip()
-    if xdg:
-        candidates.append(Path(xdg).expanduser() / "OpenBot")
-    candidates.append(home_dir / ".config" / "OpenBot")
-
-    for candidate in candidates:
-        if (candidate / "openbot.db").is_file() or (candidate / "automation").is_dir():
-            return str(candidate)
+    found = skill_paths.detect_openbot_config(
+        environ=environ, home=home, platform_name=platform
+    )
+    if found is not None:
+        return str(found)
+    candidates = skill_paths.openbot_user_data_dirs(
+        environ=environ, home=home, platform_name=platform
+    )
     return str(candidates[0]) if candidates else ""
 
 
@@ -659,6 +647,24 @@ def split_agents_md(text: str) -> tuple[str, str, str]:
                     fence_len = 0
         offset += len(line)
     return "standalone", "", cleaned
+
+
+def initial_role_markdown(raw_md: str, agent_name: str) -> str:
+    """Normalize a newly registered agent's live instructions into a composed role.md block."""
+    mode, _, extracted = split_agents_md(raw_md)
+    if mode == "composed" and extracted.strip():
+        return extracted.rstrip() + "\n"
+    cleaned = strip_managed_header(raw_md).replace("\r\n", "\n").strip()
+    if not cleaned:
+        return f"# Role Specifics: {agent_name}\n\n- Role details go here.\n"
+    lines = cleaned.splitlines()
+    first = lines[0].strip()
+    if first.startswith("# ") and first[2:].strip().casefold() == agent_name.strip().casefold():
+        rest = "\n".join(lines[1:]).lstrip("\n")
+        if rest:
+            return f"# Role Specifics: {agent_name}\n\n{rest.rstrip()}\n"
+        return f"# Role Specifics: {agent_name}\n\n- Role details go here.\n"
+    return f"# Role Specifics: {agent_name}\n\n{cleaned}\n"
 
 
 def compose_agents_md(

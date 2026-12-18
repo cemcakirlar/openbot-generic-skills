@@ -59,7 +59,7 @@ from openbot_skillkit import (  # noqa: E402
 import fleet_ops as ops  # noqa: E402
 
 SLUG = "fleet-sync"
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 SUMMARY = (
     "Sync OpenBot host registration, composed AGENTS.md directives/roles, and "
     "agent profile metadata (title, description) with an openbot-fleet repository."
@@ -369,22 +369,31 @@ def cmd_describe(args: argparse.Namespace) -> int:
 
 
 def cmd_setup(args: argparse.Namespace) -> int:
-    probed_repo = args.fleet_repo_path or ops.probe_fleet_repo(script_path=HERE)
-    probed_host = args.host or ops.default_host_slug()
-    probed_agents = args.agents_root or ops.probe_agents_root(args.shared_root)
-    probed_config = args.openbot_config or ops.probe_openbot_config()
+    setup_defaults = dict(DEFAULTS)
+    if probed_repo := ops.probe_fleet_repo(script_path=HERE):
+        setup_defaults["fleet_repo_path"] = probed_repo
+    if probed_agents := ops.probe_agents_root(args.shared_root):
+        setup_defaults["agents_root"] = probed_agents
+    if probed_config := ops.probe_openbot_config():
+        setup_defaults["openbot_config"] = probed_config
+    effective_cfg_dir = args.openbot_config or setup_defaults.get("openbot_config") or None
+    probed_host, host_source = paths.detect_server_name(
+        effective_cfg_dir, shared_root=args.shared_root
+    )
+    if probed_host:
+        setup_defaults["host"] = probed_host
 
     provided: dict[str, Any] = {}
-    if probed_repo:
-        provided["fleet_repo_path"] = probed_repo
+    if args.fleet_repo_path:
+        provided["fleet_repo_path"] = args.fleet_repo_path
     if args.fleet_repo_url:
         provided["fleet_repo_url"] = args.fleet_repo_url
-    if probed_host:
-        provided["host"] = probed_host
-    if probed_agents:
-        provided["agents_root"] = probed_agents
-    if probed_config:
-        provided["openbot_config"] = probed_config
+    if args.host:
+        provided["host"] = args.host
+    if args.agents_root:
+        provided["agents_root"] = args.agents_root
+    if args.openbot_config:
+        provided["openbot_config"] = args.openbot_config
 
     def readiness(cfg: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -438,6 +447,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
                 "details": {
                     "fleet_repo": str(repo_dir),
                     "host": cfg["host"],
+                    "host_source": "explicit" if args.host else (host_source or "config"),
                     "local_scripts": ls_check,
                 },
                 "line": f"configured {SLUG} (partial): host={cfg['host']} local_scripts=off",
@@ -466,6 +476,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
             "details": {
                 "fleet_repo": str(repo_dir),
                 "host": cfg["host"],
+                "host_source": "explicit" if args.host else (host_source or "config"),
                 "registered": host_doc is not None,
                 "fleet_agents": len(fleet_agents),
                 "local_scripts": ls_check,
@@ -478,7 +489,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
 
     return setup_mod.run_setup(
         SLUG,
-        defaults=DEFAULTS,
+        defaults=setup_defaults,
         provided=provided,
         required=("fleet_repo_path", "host", "agents_root", "openbot_config"),
         prompts={
@@ -709,12 +720,8 @@ def cmd_register(args: argparse.Namespace) -> int:
 
         slug = slug_map[agent["id"]]
         raw_md = agent.get("instructions_text") or ""
-        mode, _, role_body = ops.split_agents_md(raw_md)
-        if not role_body:
-            mode = "composed"
-            role_body = f"# Role Specifics: {name}\n\n- Role details go here.\n"
-        else:
-            role_body = role_body.rstrip() + "\n"
+        mode = "composed"
+        role_body = ops.initial_role_markdown(raw_md, name)
 
         if any(ops.secret_matches(val) for val in (role_body, desc, name, title)):
             secret_findings.append(f"{slug}@{host}")
@@ -819,6 +826,7 @@ def cmd_register(args: argparse.Namespace) -> int:
             console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
             return exc.exit_code
 
+    next_step = "run: python3 scripts/skill.py apply (to push composed AGENTS.md to live agents)"
     payload = {
         "ok": True,
         "dry_run": bool(args.dry_run),
@@ -831,6 +839,7 @@ def cmd_register(args: argparse.Namespace) -> int:
         "pruned": stale_slugs if args.prune else [],
         "commit": commit_result,
         "warnings": warnings,
+        "next": next_step,
     }
     prefix = "dry-run register" if args.dry_run else "registered"
     lines = [f"{prefix}: {host} ({len(planned_agents)} agent(s)) -> {host_dir}"]
@@ -841,6 +850,7 @@ def cmd_register(args: argparse.Namespace) -> int:
         )
     for warn in warnings:
         lines.append(f"  warn: {warn}")
+    lines.append(f"next: {next_step}")
     console.emit(args.json, payload, "\n".join(lines))
     return console.EXIT_OK
 

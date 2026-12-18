@@ -10,12 +10,14 @@ releases for now.
 ## [Unreleased]
 
 ### Added
-- **Shared library (`openbot_skillkit` `1.1.1`, `SKILLKIT_API = 1`)**: stdlib-only,
-  cross-platform (Linux, macOS, Windows) modules for shared paths, atomic UTF-8
-  file I/O, console/JSON output, config and manifest management, env/vault key
-  lookup, setup protocol, deterministic decision gates, scratch folders,
-  redirect-refusing HTTP/JSON client, read-only SQLite, safe per-skill
-  uninstall, and host shared-copy installation.
+- **Shared library (`openbot_skillkit` `1.1.2`, `SKILLKIT_API = 1`)**: stdlib-only,
+  cross-platform (Linux, macOS, Windows) modules for shared paths (including
+  `openbot_user_data_dirs`, `detect_openbot_config`, `slugify_host`, and
+  `detect_server_name` from `openbot-team-server-v2.json` / `openbot-hosts` /
+  hostname), atomic UTF-8 file I/O, console/JSON output, config and manifest
+  management, env/vault key lookup, setup protocol, deterministic decision
+  gates, scratch folders, redirect-refusing HTTP/JSON client, read-only SQLite,
+  safe per-skill uninstall, and host shared-copy installation.
 - **Repository entry point (`bootstrap.py` `1.1.3`)**: skill-contract CLI
   (`describe`, `setup`, `status`, `gate`, `doctor`, `catalog`, `install-guide`,
   `refresh-guide`, `verify`, `uninstall`, `selftest`) and runtime library
@@ -34,7 +36,7 @@ releases for now.
   - `hindsight-setup` (`1.0.0`, `order: 20`)
   - `hindsight-memory` (`1.0.0`, `order: 30`)
   - `hindsight-value-check` (`1.0.0`, `order: 40`)
-  - `fleet-sync` (`1.0.0`, `order: 50`): register/unregister hosts, apply composed
+  - `fleet-sync` (`1.0.1`, `order: 50`): register/unregister hosts, apply composed
     `AGENTS.md` (shared directives + host overrides + agent role) and profile
     `title`/`description` from `openbot-fleet`, and capture live changes back.
 - **CI (`.github/workflows/ci.yml`)**: manual `workflow_dispatch` running
@@ -42,6 +44,11 @@ releases for now.
   `macos-latest`.
 
 ### Changed
+- Require explicit opt-in for `fleet-sync` `standalone` mode: `register` always
+  initializes new agents as `composed` (wrapping existing live instructions
+  under `# Role Specifics: <Name>`) so enabled `directives/common.d/` rules
+  propagate automatically, and `setup` puts probed host/path values in defaults
+  so re-running `setup` without `--host` preserves the configured host slug.
 - Standardize `--dry-run` across `bootstrap.py` and all skills (`setup`, `gate`,
   `uninstall`, `hindsight-value-check report`, and capability actions), replacing
   `gate --status` with `gate --dry-run`.

@@ -58,7 +58,9 @@ Config lives at `<Shared>/openbot-config/skills/fleet-sync/config.json` beside
   inside the invoking agent's workspace or explicit path; probed from `developer/openbot-fleet` when unset).
 - `fleet_repo_url`: optional remote URL of `openbot-fleet` for reference.
 - `host`: host slug in `openbot-fleet` (letters, digits, hyphens; `2..31` chars;
-  probed from hostname when unset).
+  probed deterministically by `openbot_skillkit.paths.detect_server_name()`
+  from `<openbot_config>/openbot-team-server-v2.json`, `<Shared>/openbot-hosts/hosts/*/host.json`,
+  or hostname when unset).
 - `agents_root`: OpenBot `Agents` folder on this host (probed from `<Shared>`'s
   parent `Agents/` folder when unset).
 - `openbot_config`: OpenBot `userData` directory holding `openbot.db` and
@@ -75,6 +77,14 @@ only if you intentionally want `AGENTS.md`-only sync for those agents).
 
 ## Direction & safety rules
 
+- **Initial onboarding is `setup` -> `register` -> `apply` -> `verify`:**
+  `register` always initializes every agent on the host in `composed` mode
+  (wrapping pre-existing instructions under `# Role Specifics: <Name>` when
+  needed), never `standalone`. Always run `apply` right after `register` (and
+  check `verify`) so enabled shared directives under `directives/common.d/`
+  and `hosts/<host>/directives.d/` propagate automatically to every agent on
+  initial setup. Only change `profile.json`'s `agents_md_mode` to `"standalone"`
+  later when intentionally opting an individual agent out of shared directives.
 - **Normal sync is strictly `Fleet -> Server` (`apply`):** `directives/common.d/*.md`
   (or `directives/common.md`) plus optional `hosts/<host>/directives.d/*.md` (and
   `hosts/<host>/directives.md`) plus `hosts/<host>/agents/<slug>/role.md` are

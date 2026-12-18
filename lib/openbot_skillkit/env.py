@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import os
 import re
-import sys
 from pathlib import Path
 from typing import Mapping
+
+from . import paths
 
 ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -52,30 +53,10 @@ def _vault_candidates(
     if override and override.strip():
         return [Path(override.strip()).expanduser()]
 
-    plat = (platform or sys.platform).lower()
-    home_dir = home if home is not None else Path.home()
-    candidates: list[Path] = []
-    if plat == "darwin":
-        candidates.append(home_dir / "Library" / "Application Support" / "OpenBot" / "agent-api-keys" / ".vault")
-    elif plat.startswith("win"):
-        appdata = env.get("APPDATA")
-        if appdata and appdata.strip():
-            candidates.append(Path(appdata.strip()).expanduser() / "OpenBot" / "agent-api-keys" / ".vault")
-        candidates.append(home_dir / "AppData" / "Roaming" / "OpenBot" / "agent-api-keys" / ".vault")
-
-    xdg = env.get("XDG_CONFIG_HOME")
-    if xdg and xdg.strip():
-        candidates.append(Path(xdg.strip()).expanduser() / "OpenBot" / "agent-api-keys" / ".vault")
-    candidates.append(home_dir / ".config" / "OpenBot" / "agent-api-keys" / ".vault")
-
-    unique: list[Path] = []
-    seen: set[str] = set()
-    for path in candidates:
-        key = os.path.normcase(os.path.abspath(str(path)))
-        if key not in seen:
-            seen.add(key)
-            unique.append(path)
-    return unique
+    return [
+        base / "agent-api-keys" / ".vault"
+        for base in paths.openbot_user_data_dirs(environ=env, home=home, platform_name=platform)
+    ]
 
 
 def _scan_vault_dir(name: str, root: Path) -> tuple[str, Path | None]:

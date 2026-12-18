@@ -134,6 +134,65 @@ class PathsTests(unittest.TestCase):
                 with self.assertRaises(paths.PathError):
                     paths.config_home()
 
+    def test_detect_server_name_priority(self) -> None:
+        openbot_cfg = self.tmp / "OpenBotUserData"
+        openbot_cfg.mkdir()
+        (openbot_cfg / "openbot-team-server-v2.json").write_text(
+            json.dumps(
+                {
+                    "version": 2,
+                    "activeAccountId": "acct-owner",
+                    "hosts": [
+                        {
+                            "version": 1,
+                            "serverId": "srv-other",
+                            "serverName": "Other Box",
+                            "members": [{"id": "m-1", "role": "owner", "accountId": "acct-other"}],
+                        },
+                        {
+                            "version": 1,
+                            "serverId": "srv-home",
+                            "serverName": "Home Server",
+                            "members": [{"id": "m-2", "role": "owner", "accountId": "acct-owner"}],
+                        },
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        with mock.patch("socket.gethostname", return_value="openbot-home-server.local"):
+            slug, src = paths.detect_server_name(openbot_cfg)
+        self.assertEqual((slug, src), ("home-server", "openbot-team-server"))
+
+        # Generic placeholder "OpenBot" falls back to openbot-hosts record, then hostname
+        (openbot_cfg / "openbot-team-server-v2.json").write_text(
+            json.dumps(
+                {
+                    "version": 2,
+                    "activeAccountId": None,
+                    "hosts": [{"version": 1, "serverId": "srv-1", "serverName": "OpenBot", "members": []}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        shared = self.tmp / "Shared"
+        rec_dir = shared / "openbot-hosts" / "hosts" / "prod-eu"
+        rec_dir.mkdir(parents=True)
+        (rec_dir / "host.json").write_text(
+            json.dumps({"host": "prod-eu", "paths": {"openbot_config": str(openbot_cfg)}}),
+            encoding="utf-8",
+        )
+        with mock.patch("socket.gethostname", return_value="generic-box"):
+            self.assertEqual(
+                paths.detect_server_name(openbot_cfg, shared_root=shared),
+                ("prod-eu", "openbot-hosts"),
+            )
+            (rec_dir / "host.json").unlink()
+            self.assertEqual(
+                paths.detect_server_name(openbot_cfg, shared_root=shared),
+                ("generic-box", "hostname"),
+            )
+
 
 class FilesTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -1358,7 +1417,7 @@ class InstallTests(unittest.TestCase):
         self.assertIn("| 3 | hindsight-setup | 1.0.0 | not installed |", proc.stdout)
         self.assertIn("| 4 | hindsight-memory | 1.0.0 | not installed |", proc.stdout)
         self.assertIn("| 5 | hindsight-value-check | 1.0.0 | not installed |", proc.stdout)
-        self.assertIn("| 6 | fleet-sync | 1.0.0 | not installed |", proc.stdout)
+        self.assertIn("| 6 | fleet-sync | 1.0.1 | not installed |", proc.stdout)
         self.assertIn("other installed skills outside this repo:", proc.stdout)
         self.assertIn("| some-other-skill | 1 |", proc.stdout)
         self.assertNotIn("dokploy-panel-access, hindsight", proc.stdout)
@@ -1398,7 +1457,7 @@ class InstallTests(unittest.TestCase):
         self.assertIn("| 3 | hindsight-setup | 1.0.0 |", proc.stdout)
         self.assertIn("| 4 | hindsight-memory | 1.0.0 |", proc.stdout)
         self.assertIn("| 5 | hindsight-value-check | 1.0.0 |", proc.stdout)
-        self.assertIn("| 6 | fleet-sync | 1.0.0 |", proc.stdout)
+        self.assertIn("| 6 | fleet-sync | 1.0.1 |", proc.stdout)
         self.assertIn("install-guide <slug>", proc.stdout)
         self.assertIn("refresh-guide <slug>", proc.stdout)
         self.assertIn("repo url:", proc.stdout)
