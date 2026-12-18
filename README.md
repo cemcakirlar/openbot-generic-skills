@@ -303,7 +303,11 @@ for the endpoint map. Highlights:
 - Config keys: `panel_url` and `api_key_env` (default `DOKPLOY_API_KEY`). The key
   value is never stored in config or printed.
 - Key lookup checks the environment variable first, then `OPENBOT_VAULT_DIR`,
-  then the single matching entry under `~/.config/OpenBot/agent-api-keys/.vault/*/`.
+  then the single matching entry under the OpenBot `userData` vault
+  (`~/Library/Application Support/OpenBot/agent-api-keys/.vault/*/` on macOS,
+  `%APPDATA%/OpenBot/agent-api-keys/.vault/*/` on Windows,
+  `$XDG_CONFIG_HOME/OpenBot/agent-api-keys/.vault/*/` or
+  `~/.config/OpenBot/agent-api-keys/.vault/*/` on Linux).
   Multiple matches are reported as ambiguous.
 - Setup never passes silently: it reports whether the key came from the
   environment or vault, and exits 2 with `ASK:` when the key is missing.

@@ -116,7 +116,11 @@ The config file lives outside the installed skill folder, at
   prints `ASK:` and exits 2 until the key is provided.
 - Key lookup order: the process environment variable named by `api_key_env`,
   then `OPENBOT_VAULT_DIR` (an agent vault folder), then the single matching
-  entry under `~/.config/OpenBot/agent-api-keys/.vault/*/`. If more than one
+  entry under the OpenBot `userData` vault
+  (`~/Library/Application Support/OpenBot/agent-api-keys/.vault/*/` on macOS,
+  `%APPDATA%/OpenBot/agent-api-keys/.vault/*/` on Windows,
+  `$XDG_CONFIG_HOME/OpenBot/agent-api-keys/.vault/*/` or
+  `~/.config/OpenBot/agent-api-keys/.vault/*/` on Linux). If more than one
   vault entry matches, the key is reported as ambiguous and the caller must
   inject it in the environment of the command.
 - Never ask for the key in chat prose. Resolve it through `openbot.list_api_keys`

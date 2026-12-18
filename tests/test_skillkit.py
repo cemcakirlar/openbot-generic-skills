@@ -327,6 +327,42 @@ class EnvTests(unittest.TestCase):
         self.assertFalse(env.is_valid_env_name("1BAD"))
         self.assertTrue(env.is_valid_env_name("GOOD_KEY_2"))
 
+    def test_platform_vault_candidates_and_lookup(self) -> None:
+        home = self.tmp / "home"
+        mac_vault = home / "Library" / "Application Support" / "OpenBot" / "agent-api-keys" / ".vault" / "agent-1"
+        mac_vault.mkdir(parents=True)
+        (mac_vault / "MAC_KEY").write_text("mac-secret\n", encoding="utf-8")
+        self.assertEqual(
+            env._vault_lookup("MAC_KEY", environ={}, home=home, platform="darwin"),
+            ("vault", mac_vault / "MAC_KEY"),
+        )
+
+        appdata = self.tmp / "appdata"
+        win_vault = appdata / "OpenBot" / "agent-api-keys" / ".vault" / "agent-1"
+        win_vault.mkdir(parents=True)
+        (win_vault / "WIN_KEY").write_text("win-secret\n", encoding="utf-8")
+        self.assertEqual(
+            env._vault_lookup("WIN_KEY", environ={"APPDATA": str(appdata)}, home=home, platform="win32"),
+            ("vault", win_vault / "WIN_KEY"),
+        )
+
+        xdg = self.tmp / "xdg"
+        xdg_vault = xdg / "OpenBot" / "agent-api-keys" / ".vault"
+        xdg_vault.mkdir(parents=True)
+        (xdg_vault / "XDG_KEY").write_text("xdg-secret\n", encoding="utf-8")
+        self.assertEqual(
+            env._vault_lookup("XDG_KEY", environ={"XDG_CONFIG_HOME": str(xdg)}, home=home, platform="linux"),
+            ("vault", xdg_vault / "XDG_KEY"),
+        )
+
+        override = self.tmp / "override"
+        override.mkdir()
+        (override / "OVR_KEY").write_text("ovr-secret\n", encoding="utf-8")
+        self.assertEqual(
+            env.resolve_api_key("OVR_KEY", environ={"OPENBOT_VAULT_DIR": str(override)}),
+            ("ovr-secret", "vault"),
+        )
+
 
 class SetupTests(unittest.TestCase):
     def setUp(self) -> None:

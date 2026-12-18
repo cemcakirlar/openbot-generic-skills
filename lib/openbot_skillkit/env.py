@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from pathlib import Path
 from typing import Mapping
 
@@ -40,15 +41,57 @@ def is_valid_env_name(name: object) -> bool:
     return isinstance(name, str) and bool(ENV_NAME_RE.match(name))
 
 
-def _default_vault_root() -> Path:
-    override = os.environ.get("OPENBOT_VAULT_DIR")
-    if override:
-        return Path(override).expanduser()
-    return Path.home() / ".config" / "OpenBot" / "agent-api-keys" / ".vault"
+def _vault_candidates(
+    environ: Mapping[str, str] | None = None,
+    *,
+    home: Path | None = None,
+    platform: str | None = None,
+) -> list[Path]:
+    env = os.environ if environ is None else environ
+    override = env.get("OPENBOT_VAULT_DIR")
+    if override and override.strip():
+        return [Path(override.strip()).expanduser()]
+
+    plat = (platform or sys.platform).lower()
+    home_dir = home if home is not None else Path.home()
+    candidates: list[Path] = []
+    if plat == "darwin":
+        candidates.append(home_dir / "Library" / "Application Support" / "OpenBot" / "agent-api-keys" / ".vault")
+    elif plat.startswith("win"):
+        appdata = env.get("APPDATA")
+        if appdata and appdata.strip():
+            candidates.append(Path(appdata.strip()).expanduser() / "OpenBot" / "agent-api-keys" / ".vault")
+        candidates.append(home_dir / "AppData" / "Roaming" / "OpenBot" / "agent-api-keys" / ".vault")
+
+    xdg = env.get("XDG_CONFIG_HOME")
+    if xdg and xdg.strip():
+        candidates.append(Path(xdg.strip()).expanduser() / "OpenBot" / "agent-api-keys" / ".vault")
+    candidates.append(home_dir / ".config" / "OpenBot" / "agent-api-keys" / ".vault")
+
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for path in candidates:
+        key = os.path.normcase(os.path.abspath(str(path)))
+        if key not in seen:
+            seen.add(key)
+            unique.append(path)
+    return unique
 
 
-def _vault_lookup(name: str, vault_root: str | os.PathLike[str] | None = None) -> tuple[str, Path | None]:
-    root = Path(vault_root).expanduser() if vault_root is not None else _default_vault_root()
+def _default_vault_root(
+    environ: Mapping[str, str] | None = None,
+    *,
+    home: Path | None = None,
+    platform: str | None = None,
+) -> Path:
+    candidates = _vault_candidates(environ, home=home, platform=platform)
+    for candidate in candidates:
+        if candidate.is_dir():
+            return candidate
+    return candidates[0]
+
+
+def _scan_vault_dir(name: str, root: Path) -> tuple[str, Path | None]:
     if not root.is_dir():
         return "missing", None
     direct = root / name
@@ -69,6 +112,23 @@ def _vault_lookup(name: str, vault_root: str | os.PathLike[str] | None = None) -
         return "vault", matches[0]
     if len(matches) > 1:
         return "ambiguous", None
+    return "missing", None
+
+
+def _vault_lookup(
+    name: str,
+    vault_root: str | os.PathLike[str] | None = None,
+    *,
+    environ: Mapping[str, str] | None = None,
+    home: Path | None = None,
+    platform: str | None = None,
+) -> tuple[str, Path | None]:
+    if vault_root is not None:
+        return _scan_vault_dir(name, Path(vault_root).expanduser())
+    for candidate in _vault_candidates(environ, home=home, platform=platform):
+        source, path = _scan_vault_dir(name, candidate)
+        if source in ("vault", "ambiguous"):
+            return source, path
     return "missing", None
 
 
@@ -97,7 +157,7 @@ def api_key_status(
             "path": None,
             "detail": "environment variable",
         }
-    source, path = _vault_lookup(name, vault_root)
+    source, path = _vault_lookup(name, vault_root, environ=env)
     if source == "vault" and path is not None:
         try:
             content = path.read_text(encoding="utf-8").strip()
