@@ -1322,7 +1322,7 @@ class InstallTests(unittest.TestCase):
         proc = run("availability", "--workspace", str(availability_workspace))
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("| # | Skill | Version | Install state | Description |", proc.stdout)
-        self.assertIn("| 1 | dokploy-panel-access | 2.0.0 | installed from a different source", proc.stdout)
+        self.assertIn("| 1 | dokploy-panel-access | 2.0.0 | installed, behind/differs from repo (refresh to update)", proc.stdout)
         self.assertIn("| 2 | dokploy-openbot-setup | 1.0.0 | not installed |", proc.stdout)
         self.assertIn("| 3 | hindsight-setup | 1.0.0 | not installed |", proc.stdout)
         self.assertIn("| 4 | hindsight-memory | 1.0.0 | not installed |", proc.stdout)

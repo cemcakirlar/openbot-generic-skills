@@ -1080,12 +1080,13 @@ def _availability_payload(
         "summary": (
             f"{len(repo_skills)} repo skill(s): {len(not_installed)} not installed, "
             f"{len(installed_matching)} installed from this repo, "
-            f"{len(installed_different)} installed from a different source"
+            f"{len(installed_different)} installed but behind/differs from repo"
         ),
         "next": (
             "relay the repo skills table in recommended order with descriptions, never as "
-            "a comma-separated list; use OpenBot local skill tools for install or refresh; "
-            "never copy files"
+            "a comma-separated list; if any installed skill is behind/differs from this repo, "
+            "explicitly ask the owner for confirmation to refresh those installed skills with "
+            "refresh-guide; use OpenBot local skill tools for install or refresh; never copy files"
         ),
     }
     return payload, console.EXIT_OK
@@ -1095,7 +1096,7 @@ _AVAILABILITY_STATES = {
     "not_installed": "not installed",
     "installed_from_repo": "installed from this repo checkout",
     "installed_different_source": (
-        "installed from a different source (refresh to pick up this repo version)"
+        "installed, behind/differs from repo (refresh to update)"
     ),
 }
 

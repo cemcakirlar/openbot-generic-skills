@@ -44,7 +44,9 @@ releases for now.
   manual file copies into `.agents/skills/` or `.claude/skills/`.
 - Add self-discovery sync flow in `AGENTS.md` and `SKILL.md` (`openbot-generic-skills güncelle` /
   `yenilikleri kontrol et`): pull cleanly, run `bootstrap.py`, run `availability`,
-  and summarize `git log` / `CHANGELOG.md` changes without auto-installing.
+  summarize `git log` / `CHANGELOG.md` changes, label `installed_different_source`
+  as behind/differs from repo, and proactively ask the owner for confirmation to
+  refresh behind installed skills before applying changes.
 - Move host-specific `repo_url` and `repo_path` out of repository source into
   `<Shared>/openbot-config/skills/openbot-generic-skills/config.json`.
 - Report skill catalog and install-state inventory as Markdown tables, ordered

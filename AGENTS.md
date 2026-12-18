@@ -78,9 +78,16 @@ without needing per-skill instructions:
 4. If `HEAD` moved, read `git log --oneline <old>..HEAD` and `[Unreleased]` in
    `CHANGELOG.md` to summarize what changed.
 5. Present the numbered `availability` Markdown table (`#`, `Skill`, `Version`,
-   `Install state`, `Description`) alongside the change summary, highlight
-   which installed skills have updates and which new skills are available, and
-   **stop** until the owner says which ones to install or refresh.
+   `Install state`, `Description`) alongside the change summary so the owner
+   sees both new skills (`not_installed`) and installed skills that are behind
+   (`installed_different_source`).
+6. **Proactively ask to update behind skills and wait for approval:** If any
+   installed skill has `installed_different_source` (behind/differs from repo),
+   explicitly list those installed skills right after the table and ask the
+   owner for confirmation to refresh them (`refresh-guide` → `revise_skill`);
+   also mention any new `not_installed` skills if they want them installed.
+   Never run `create_skill` or `revise_skill` before the owner confirms, and
+   run `refresh-guide` right away once approved.
 - Repository commands follow the same contract as skills: `describe`, `setup`
   (default), `status`, `gate`, `doctor`, `catalog`, `availability`,
   `install-guide`, `refresh-guide`, `verify`, `uninstall`, `selftest`. Use
