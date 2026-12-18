@@ -39,7 +39,7 @@ releases for now.
   OpenBot identifiers, and leaked host config values.
 - **Pilot & Hindsight skills**:
   - `dokploy-panel-access` (`2.0.0`, `order: 10`)
-  - `dokploy-openbot-setup` (`1.1.1`, `order: 15`): provision, deploy,
+  - `dokploy-openbot-setup` (`1.2.0`, `order: 15`): provision, deploy,
     render host-derived Docker templates (`render-docker`),
     register (stdin one-time claim), inspect (`host-status`), rename, and
     delete containerized OpenBot hosts on Dokploy using `openbot_skillkit`
@@ -100,6 +100,12 @@ releases for now.
   Turkish/Unicode names like `Kızlar` and `kizlar` collide cleanly; checked
   existing `appName` entries and live containers matching `openbot-<slug>`
   before calling `compose.create`.
+- **Deterministic compose path pattern (`dokploy-openbot-setup` `1.2.0`)**:
+  added `compose_dir_pattern` (default `docker/{slug}`) and optional
+  `template_repo_path` config keys so `render-docker` resolves the destination
+  folder and emits `compose_path` (`./docker/<slug>/docker-compose.yml`)
+  deterministically without agents guessing paths, and `create` derives
+  `--compose-path` from the pattern when omitted.
 - **Skill-injected directives (`openbot_skillkit.directives`, `fleet-sync` `2.1.0`,
   `hindsight-memory` `1.1.1`)**: add separate `fleet-sync sync-skills
   [--agent] [--prune] [--commit] [--dry-run]` command that reads each live

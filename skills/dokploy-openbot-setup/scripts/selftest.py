@@ -750,6 +750,79 @@ class SkillSelftest(unittest.TestCase):
         self.assertEqual(bad_img.returncode, 1)
         self.assertEqual(json.loads(bad_img.stdout)["status"], "invalid_base_image")
 
+        # Deterministic resolution via --repo-dir and default pattern docker/{slug}
+        repo_dir = self.root / "template-repo"
+        repo_dir.mkdir()
+        by_repo = self._run(
+            "render-docker",
+            "--slug",
+            "gamma-host",
+            "--repo-dir",
+            str(repo_dir),
+            "--dry-run",
+            "--json",
+        )
+        self.assertEqual(by_repo.returncode, 0, by_repo.stdout + by_repo.stderr)
+        by_repo_data = json.loads(by_repo.stdout)
+        self.assertEqual(by_repo_data["relative_dir"], "docker/gamma-host")
+        self.assertEqual(by_repo_data["compose_path"], "./docker/gamma-host/docker-compose.yml")
+        self.assertEqual(pathlib.Path(by_repo_data["output_dir"]), repo_dir / "docker" / "gamma-host")
+
+        # Invalid compose_dir_pattern values are rejected
+        for bad_pat in ("docker/static", "../escape/{slug}", "/abs/{slug}", "docker/{host}"):
+            with self.subTest(bad_pat=bad_pat):
+                bad_res = self._run(
+                    "render-docker",
+                    "--slug",
+                    "gamma-host",
+                    "--repo-dir",
+                    str(repo_dir),
+                    "--compose-dir-pattern",
+                    bad_pat,
+                    "--json",
+                )
+                self.assertEqual(bad_res.returncode, 1)
+                self.assertEqual(json.loads(bad_res.stdout)["status"], "invalid_compose_dir_pattern")
+
+        # Missing repo-dir / output-dir / configured template_repo_path asks (exit 2)
+        ask_res = self._run("render-docker", "--slug", "gamma-host", "--shared-root", str(self.shared), "--json")
+        self.assertEqual(ask_res.returncode, 2, ask_res.stdout + ask_res.stderr)
+        self.assertEqual(json.loads(ask_res.stdout)["status"], "template_repo_needed")
+
+        # Configured template_repo_path + compose_dir_pattern works without extra flags
+        self._setup_ready()
+        cfg_update = self._run(
+            "setup",
+            "--shared-root",
+            str(self.shared),
+            "--template-repo-path",
+            str(repo_dir),
+            "--compose-dir-pattern",
+            "docker/{slug}",
+            "--json",
+        )
+        self.assertEqual(cfg_update.returncode, 0, cfg_update.stdout + cfg_update.stderr)
+        auto_render = self._run("render-docker", "--slug", "delta-host", "--shared-root", str(self.shared), "--json")
+        self.assertEqual(auto_render.returncode, 0, auto_render.stdout + auto_render.stderr)
+        self.assertTrue((repo_dir / "docker" / "delta-host" / "docker-compose.yml").is_file())
+        self.assertEqual(json.loads(auto_render.stdout)["compose_path"], "./docker/delta-host/docker-compose.yml")
+
+        # create derives composePath automatically when --compose-path is omitted
+        create_dry = self._run(
+            "create",
+            "--name",
+            "delta-host",
+            "--shared-root",
+            str(self.shared),
+            "--dry-run",
+            "--json",
+        )
+        self.assertEqual(create_dry.returncode, 0, create_dry.stdout + create_dry.stderr)
+        self.assertEqual(
+            json.loads(create_dry.stdout)["template"]["composePath"],
+            "./docker/delta-host/docker-compose.yml",
+        )
+
     def test_create_detects_turkish_unicode_and_container_collisions(self) -> None:
         self._setup_ready()
         # Case 1: existing Turkish-named compose "Kızlar" blocks "Kızlar" (slug "kizlar")

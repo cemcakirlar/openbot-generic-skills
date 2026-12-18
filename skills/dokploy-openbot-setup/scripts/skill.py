@@ -64,13 +64,15 @@ from openbot_skillkit.integrations.dokploy import (  # noqa: E402
 import container_ops as ops  # noqa: E402
 
 SLUG = "dokploy-openbot-setup"
-VERSION = "1.1.1"
+VERSION = "1.2.0"
 DEFAULT_BASE_IMAGE = "ghcr.io/nightly-labs/openbot:latest"
+DEFAULT_COMPOSE_DIR_PATTERN = "docker/{slug}"
 DOCKER_TEMPLATES_DIR = SCRIPTS_DIR.parent / "templates" / "docker"
 DOCKER_TEMPLATE_FILES = ("docker-compose.yml", "Dockerfile")
 DOCKER_PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-zA-Z0-9_]+)\s*\}\}")
 SAFE_IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}$")
 SAFE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+COMPOSE_PATTERN_TOKEN_RE = re.compile(r"\{([^{}]*)\}")
 SUMMARY = (
     "Provision and manage containerized OpenBot hosts on a Dokploy panel over "
     "its API: create compose apps, deploy, register with a one-time claim, "
@@ -86,16 +88,18 @@ DEFAULTS: dict[str, Any] = {
     "container_work_dir": "",
     "template_owner": "",
     "template_repository": "",
+    "template_repo_path": "",
+    "compose_dir_pattern": DEFAULT_COMPOSE_DIR_PATTERN,
     "branch": "main",
     "compose_type": "docker-compose",
 }
 COMMANDS = {
     "describe": "print this skill signature as JSON",
-    "setup": "configure panel, project, template repository, and container work dir",
+    "setup": "configure panel, project, template repository, compose_dir_pattern, and container work dir",
     "status": "read-only readiness check against the Dokploy panel (and optional host)",
     "gate": "deterministic wake decision: missing config/key or changed fingerprint",
-    "render-docker": "render docker-compose.yml and Dockerfile with host-derived names (--output-dir required; --dry-run)",
-    "create": "create and deploy a host compose app (--name and --compose-path required; --dry-run)",
+    "render-docker": "render docker-compose.yml and Dockerfile deterministically using compose_dir_pattern (--dry-run)",
+    "create": "create and deploy a host compose app (--name required; --compose-path defaults from compose_dir_pattern; --dry-run)",
     "register": "register a deployed host with a one-time claim from stdin (--dry-run)",
     "host-status": "run openbot status inside a deployed host container",
     "rename": "change the host display name (--name and --slug|--compose-id required; --dry-run)",
@@ -243,6 +247,12 @@ def load_config(shared_root: str | None = None) -> dict[str, Any]:
         raise skill_config.ConfigMissing("container_work_dir must be an absolute path inside the container")
     data["container_work_dir"] = data["container_work_dir"].rstrip("/") or "/"
     data["compose_type"] = str(data.get("compose_type") or "docker-compose").strip() or "docker-compose"
+    data["template_repo_path"] = str(data.get("template_repo_path") or "").strip()
+    raw_pattern = str(data.get("compose_dir_pattern") or DEFAULT_COMPOSE_DIR_PATTERN).strip()
+    try:
+        data["compose_dir_pattern"] = validate_compose_dir_pattern(raw_pattern)
+    except ValueError as exc:
+        raise skill_config.ConfigMissing(str(exc)) from None
     data["environment"] = str(data.get("environment") or "").strip()
     data["provider"] = str(data.get("provider") or "").strip()
     return data
@@ -448,6 +458,8 @@ def cmd_setup(args: Any) -> int:
         ("container_work_dir", "container_work_dir"),
         ("template_owner", "template_owner"),
         ("template_repository", "template_repository"),
+        ("template_repo_path", "template_repo_path"),
+        ("compose_dir_pattern", "compose_dir_pattern"),
         ("branch", "branch"),
         ("compose_type", "compose_type"),
     ):
@@ -490,6 +502,12 @@ def cmd_setup(args: Any) -> int:
     values["service_name"] = str(values.get("service_name") or "openbot").strip() or "openbot"
     values["branch"] = str(values.get("branch") or "main").strip() or "main"
     values["compose_type"] = str(values.get("compose_type") or "docker-compose").strip() or "docker-compose"
+    values["template_repo_path"] = str(values.get("template_repo_path") or "").strip()
+    raw_pattern = str(values.get("compose_dir_pattern") or DEFAULT_COMPOSE_DIR_PATTERN).strip()
+    try:
+        values["compose_dir_pattern"] = validate_compose_dir_pattern(raw_pattern)
+    except ValueError as exc:
+        return _emit_error(args.json, "invalid_value", str(exc))
 
     if not net.normalise_url(values["panel_url"]):
         return _emit_error(args.json, "invalid_value", f"not a panel address: {values['panel_url']!r}")
@@ -534,6 +552,7 @@ def cmd_setup(args: Any) -> int:
         "panel_url": values["panel_url"],
         "project": values["project"],
         "template": f"{values['template_owner']}/{values['template_repository']}@{values['branch']}",
+        "compose_dir_pattern": values["compose_dir_pattern"],
         "api_key": {"name": values["api_key_env"], "source": key_status["source"], "present": True},
     }
     line = (
@@ -686,13 +705,6 @@ def cmd_gate(args: Any) -> int:
 
 
 def cmd_create(args: Any) -> int:
-    compose_path = str(getattr(args, "compose_path", None) or "").strip()
-    if not compose_path:
-        return _emit_error(
-            args.json,
-            "missing_compose_path",
-            "--compose-path is required (for example ./hosts/<slug>/docker/docker-compose.yml)",
-        )
     shared_root = getattr(args, "shared_root", None)
     try:
         cfg = load_config(shared_root)
@@ -705,6 +717,15 @@ def cmd_create(args: Any) -> int:
         display, name, server_name = names_for(args.name, args.slug, args.server_name)
     except ValueError as exc:
         return _emit_error(args.json, "invalid_name", str(exc))
+
+    explicit_compose_path = str(getattr(args, "compose_path", None) or "").strip()
+    if explicit_compose_path:
+        compose_path = explicit_compose_path
+    else:
+        try:
+            _rel_dir, compose_path = resolve_compose_paths(name, cfg["compose_dir_pattern"])
+        except ValueError as exc:
+            return _emit_error(args.json, "invalid_compose_dir_pattern", str(exc))
 
     template = template_fields(cfg, compose_path, args.owner, args.repository, args.branch)
     project_name = args.project or cfg["project"]
@@ -1148,6 +1169,41 @@ def cmd_delete(args: Any) -> int:
     return console.EXIT_OK
 
 
+def validate_compose_dir_pattern(pattern: str) -> str:
+    """Validate a relative POSIX per-host directory pattern containing ``{slug}``."""
+    raw = str(pattern or "").strip()
+    if not raw:
+        raise ValueError("compose_dir_pattern must not be empty")
+    if "\\" in raw or any(ch.isspace() for ch in raw):
+        raise ValueError(f"compose_dir_pattern must not contain backslashes or whitespace: {raw!r}")
+    normalized = raw[2:] if raw.startswith("./") else raw
+    normalized = normalized.rstrip("/")
+    if not normalized or normalized.startswith("/"):
+        raise ValueError(f"compose_dir_pattern must be a relative path: {raw!r}")
+    parts = normalized.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise ValueError(f"compose_dir_pattern must not contain empty, '.', or '..' segments: {raw!r}")
+    tokens = COMPOSE_PATTERN_TOKEN_RE.findall(normalized)
+    if "slug" not in tokens:
+        raise ValueError("compose_dir_pattern must include '{slug}' so hosts never share one compose directory")
+    unknown = sorted({tok for tok in tokens if tok != "slug"})
+    if unknown:
+        raise ValueError(f"compose_dir_pattern has unsupported placeholder(s): {', '.join(unknown)}")
+    remainder = COMPOSE_PATTERN_TOKEN_RE.sub("", normalized)
+    if "{" in remainder or "}" in remainder:
+        raise ValueError(f"compose_dir_pattern has malformed braces: {raw!r}")
+    return normalized
+
+
+def resolve_compose_paths(slug: str, pattern: str = DEFAULT_COMPOSE_DIR_PATTERN) -> tuple[str, str]:
+    """Return ``(relative_dir, compose_path)`` for ``slug`` using ``pattern``."""
+    if not SAFE_SLUG_RE.match(slug):
+        raise ValueError(f"invalid host slug: {slug!r}")
+    clean_pattern = validate_compose_dir_pattern(pattern)
+    rel_dir = clean_pattern.replace("{slug}", slug)
+    return rel_dir, f"./{rel_dir}/docker-compose.yml"
+
+
 def docker_names(slug: str) -> dict[str, str]:
     """Return deterministic host-derived Docker names for ``slug``."""
     base = f"openbot-{slug}"
@@ -1197,10 +1253,59 @@ def cmd_render_docker(args: Any) -> int:
     if not SAFE_IMAGE_RE.match(base_image):
         return _emit_error(args.json, "invalid_base_image", f"invalid base image reference: {base_image!r}")
 
+    shared_root = getattr(args, "shared_root", None)
+    saved_cfg: dict[str, Any] = {}
+    try:
+        saved_cfg = _read_existing(shared_root)
+    except Exception:
+        saved_cfg = {}
+
+    raw_pattern = str(
+        getattr(args, "compose_dir_pattern", None)
+        or saved_cfg.get("compose_dir_pattern")
+        or DEFAULT_COMPOSE_DIR_PATTERN
+    ).strip()
+    try:
+        rel_dir, default_compose_path = resolve_compose_paths(slug, raw_pattern)
+        compose_dir_pattern = validate_compose_dir_pattern(raw_pattern)
+    except ValueError as exc:
+        return _emit_error(args.json, "invalid_compose_dir_pattern", str(exc))
+
     output_raw = str(getattr(args, "output_dir", None) or "").strip()
-    if not output_raw:
-        return _emit_error(args.json, "missing_output_dir", "pass --output-dir <path>")
-    output_dir = pathlib.Path(output_raw).expanduser()
+    repo_raw = str(
+        getattr(args, "repo_dir", None)
+        or saved_cfg.get("template_repo_path")
+        or ""
+    ).strip()
+    compose_path: str | None = default_compose_path
+    if output_raw:
+        output_dir = pathlib.Path(output_raw).expanduser()
+        compose_path = None
+    elif repo_raw:
+        repo_dir = pathlib.Path(repo_raw).expanduser()
+        if repo_dir.is_symlink() or not repo_dir.is_dir():
+            return _emit_error(
+                args.json,
+                "invalid_repo_dir",
+                f"template repository directory does not exist or is a symlink: {repo_dir}",
+            )
+        output_dir = repo_dir / rel_dir
+        if not files.is_within(output_dir, repo_dir):
+            return _emit_error(
+                args.json,
+                "unsafe_output_dir",
+                f"resolved output directory escapes repo_dir: {output_dir}",
+            )
+    else:
+        return _ask(
+            args.json,
+            "template_repo_needed",
+            (
+                f"where should '{rel_dir}' be rendered? Pass --repo-dir <template-repo-path>, "
+                "--output-dir <path>, or set --template-repo-path in setup"
+            ),
+            {"relative_dir": rel_dir, "compose_path": default_compose_path, "compose_dir_pattern": compose_dir_pattern},
+        )
     if output_dir.is_symlink():
         return _emit_error(args.json, "unsafe_output_dir", f"output directory must not be a symlink: {output_dir}")
     if output_dir.exists() and not output_dir.is_dir():
@@ -1237,6 +1342,9 @@ def cmd_render_docker(args: Any) -> int:
             "status": "dry_run",
             "slug": slug,
             "base_image": base_image,
+            "compose_dir_pattern": compose_dir_pattern,
+            "relative_dir": rel_dir,
+            "compose_path": compose_path,
             "names": names,
             "output_dir": str(output_dir),
             "files": written_paths,
@@ -1256,6 +1364,9 @@ def cmd_render_docker(args: Any) -> int:
         "status": "rendered",
         "slug": slug,
         "base_image": base_image,
+        "compose_dir_pattern": compose_dir_pattern,
+        "relative_dir": rel_dir,
+        "compose_path": compose_path,
         "names": names,
         "output_dir": str(output_dir),
         "files": written_paths,
@@ -1304,6 +1415,11 @@ def build_parser() -> console.Parser:
     p.add_argument("--container-work-dir", help="absolute work dir inside host container")
     p.add_argument("--template-owner", help="GitHub owner/org of template repository")
     p.add_argument("--template-repository", help="GitHub repository holding compose templates")
+    p.add_argument("--template-repo-path", help="optional local checkout path of the template repository")
+    p.add_argument(
+        "--compose-dir-pattern",
+        help=f"relative per-host compose folder pattern containing '{{slug}}' (default {DEFAULT_COMPOSE_DIR_PATTERN})",
+    )
     p.add_argument("--branch", help="template repository branch (default main)")
     p.add_argument("--compose-type", help="Dokploy composeType (default docker-compose)")
     p.add_argument("--dry-run", action="store_true", help="preview setup without writing files")
@@ -1327,7 +1443,9 @@ def build_parser() -> console.Parser:
     console.add_shared_args(p)
     p.add_argument("--slug", help="host slug (letters, digits, hyphens)")
     p.add_argument("--name", help="display name folded into a slug when --slug is omitted")
-    p.add_argument("--output-dir", required=True, help="destination folder for docker-compose.yml and Dockerfile")
+    p.add_argument("--repo-dir", help="local template repo root (defaults to configured template_repo_path)")
+    p.add_argument("--compose-dir-pattern", help=f"override pattern (default {DEFAULT_COMPOSE_DIR_PATTERN})")
+    p.add_argument("--output-dir", help="explicit destination folder override for docker-compose.yml and Dockerfile")
     p.add_argument("--base-image", default=DEFAULT_BASE_IMAGE, help="base OpenBot container image")
     p.add_argument("--force", action="store_true", help="overwrite existing rendered files")
     p.add_argument("--dry-run", action="store_true", help="preview rendered targets without writing files")
@@ -1344,7 +1462,7 @@ def build_parser() -> console.Parser:
     p.add_argument("--owner", help="override template owner")
     p.add_argument("--repository", help="override template repository")
     p.add_argument("--branch", help="override template branch")
-    p.add_argument("--compose-path", required=True, help="compose file path inside template repo")
+    p.add_argument("--compose-path", help="compose file path inside template repo (defaults from compose_dir_pattern)")
     p.add_argument("--deploy", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--wait", type=float, default=20.0, help="minutes to wait for deploy")
     p.add_argument("--poll-interval", type=float, default=10.0, help=argparse.SUPPRESS)

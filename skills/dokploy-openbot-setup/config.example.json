@@ -8,6 +8,8 @@
   "container_work_dir": "<container-work-dir>",
   "template_owner": "<owner>",
   "template_repository": "<template-repo>",
+  "template_repo_path": "",
+  "compose_dir_pattern": "docker/{slug}",
   "branch": "main",
   "compose_type": "docker-compose"
 }
