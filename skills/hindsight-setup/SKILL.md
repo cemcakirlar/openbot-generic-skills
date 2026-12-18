@@ -144,8 +144,15 @@ Use `references/host-checklist.md` as the working checklist and evidence sheet.
    installed and enabled, confirm the revision; if its files were modified
    locally, stop and resolve that instead of overwriting them. Do not change
    unselected agents.
-6. **Assign the bank in each selected agent's `AGENTS.md`.** Add one
-   `## Hindsight memory` section under that agent's role heading:
+6. **Assign the bank in each selected agent's `AGENTS.md`.**
+   - On fleet-managed hosts (`openbot-fleet`), run `fleet-sync sync-skills` and
+     then `fleet-sync apply` (plus `verify`) so the bundled
+     `directives/30-hindsight-memory.md` template from `hindsight-memory` is
+     injected into `hosts/<host>/agents/<slug>/directives/50-skills/` with
+     `<agent>@<host>` automatically (remove any duplicate hand-written
+     `## Hindsight memory` block from `00-role.md` once applied).
+   - On non-fleet hosts, add one `## Hindsight memory` section under that
+     agent's role heading:
 
    ```markdown
    ## Hindsight memory

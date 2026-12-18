@@ -55,7 +55,7 @@ from openbot_skillkit.integrations.hindsight import (  # noqa: E402
 )
 
 SLUG = "hindsight-memory"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 SUMMARY = (
     "Keep an agent's long-term memory in its assigned Hindsight bank, and a fact "
     "every host needs in the shared fleet bank: recall durable context before "

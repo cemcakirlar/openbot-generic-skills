@@ -10,11 +10,12 @@ releases for now.
 ## [Unreleased]
 
 ### Added
-- **Shared library (`openbot_skillkit` `1.1.2`, `SKILLKIT_API = 1`)**: stdlib-only,
+- **Shared library (`openbot_skillkit` `1.2.0`, `SKILLKIT_API = 1`)**: stdlib-only,
   cross-platform (Linux, macOS, Windows) modules for shared paths (including
   `openbot_user_data_dirs`, `detect_openbot_config`, `slugify_host`, and
   `detect_server_name` from `openbot-team-server-v2.json` / `openbot-hosts` /
-  hostname), atomic UTF-8 file I/O, console/JSON output, config and manifest
+  hostname), directive frontmatter/template/skill-lock helpers (`directives`),
+  atomic UTF-8 file I/O, console/JSON output, config and manifest
   management, env/vault key lookup, setup protocol, deterministic decision
   gates, scratch folders, redirect-refusing HTTP/JSON client, read-only SQLite,
   safe per-skill uninstall, and host shared-copy installation.
@@ -34,18 +35,31 @@ releases for now.
     and `integrations.dokploy` (`resolve_project`, `resolve_environment`,
     `resolve_provider`, `find_compose`, `compose_names`).
   - `hindsight-setup` (`1.0.0`, `order: 20`)
-  - `hindsight-memory` (`1.0.0`, `order: 30`)
+  - `hindsight-memory` (`1.1.0`, `order: 30`)
   - `hindsight-value-check` (`1.0.0`, `order: 40`)
-  - `fleet-sync` (`2.0.0`, `order: 50`): register/unregister hosts, apply 3-tier
+  - `fleet-sync` (`2.1.0`, `order: 50`): register/unregister hosts, apply 3-tier
     composed `AGENTS.md` (`directives/`, `hosts/<host>/directives/`, and
     `hosts/<host>/agents/<slug>/directives/`) and profile `title`/`description`
-    from `openbot-fleet`, capture live changes back, and cleanly detach a host
-    from the fleet via `leave`.
+    from `openbot-fleet`, mirror skill-injected directives via `sync-skills`,
+    capture live changes back, and cleanly detach a host from the fleet via `leave`.
 - **CI (`.github/workflows/ci.yml`)**: manual `workflow_dispatch` running
   `python bootstrap.py selftest` across `ubuntu-latest`, `windows-latest`, and
   `macos-latest`.
 
 ### Changed
+- **Skill-injected directives (`openbot_skillkit.directives`, `fleet-sync` `2.1.0`,
+  `hindsight-memory` `1.1.0`)**: add separate `fleet-sync sync-skills
+  [--agent] [--prune] [--commit] [--dry-run]` command that reads each live
+  agent's `.openbot/skills-lock.json` and `<workspace>/.agents/skills/<slug>/directives/*.md`
+  templates (strictly whitelisted `{{agent_slug}}`, `{{agent_name}}`,
+  `{{agent_id}}`, `{{host}}` placeholders) and mirrors them into
+  `hosts/<host>/agents/<slug>/directives/50-skills/<order>-<slug>.md` with
+  `managed_by: fleet-sync`, `source_skill`, `source_version`, and `source_hash`
+  (flipping removed/disabled skills to `enabled: false` by default unless
+  `--prune`, and respecting `locked: true`). Bundle strict English Hindsight
+  policy (including the shared `fleet` bank rule) in
+  `skills/hindsight-memory/directives/30-hindsight-memory.md` and document
+  `sync-skills` + `apply` in `hindsight-setup`.
 - **Unified 3-tier `directives/` layout (`fleet-sync` `2.0.0`)**: replace
   `directives/common.d/`, `directives/common.md`, `hosts/<host>/directives.d/`,
   `hosts/<host>/directives.md`, and `hosts/<host>/agents/<slug>/role.md` with

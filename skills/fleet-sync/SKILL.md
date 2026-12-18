@@ -41,6 +41,7 @@ use `python scripts/skill.py <command>`).
 | `register [--host SLUG] [--os OS] [--runtime RT] [--dokploy-app NAME] [--force] [--prune] [--pull] [--commit] [--dry-run] [--shared-root PATH] [--json]` | action | Register an existing live server under `hosts/<host>/` in `openbot-fleet`, creating `hosts/<host>/directives/.gitkeep` and `hosts/<host>/agents/<slug>/directives/00-role.md` (`--force` updates an existing registration; `--prune` removes stale agents). |
 | `unregister [--host SLUG] [--yes \| --dry-run] [--commit] [--shared-root PATH] [--json]` | action | Remove `hosts/<host>/` from `openbot-fleet` only, leaving live server and local skill config untouched (dry-run unless `--yes`). |
 | `apply [--agent SLUG_OR_ID] [--pull] [--dry-run] [--shared-root PATH] [--json]` | action | Unidirectional `Fleet -> Server`: compose `AGENTS.md` from `directives/` tiers and update changed `title`/`description` (`--dry-run` lists per-agent changes and diff). |
+| `sync-skills [--agent SLUG_OR_ID] [--prune] [--commit] [--dry-run] [--shared-root PATH] [--json]` | action | Explicit `Server -> Fleet`: mirror installed skills' `directives/*.md` templates into `hosts/<host>/agents/<slug>/directives/50-skills/` (disabled via `enabled: false` when removed unless `--prune`; respects `locked: true`). |
 | `capture [--agent SLUG_OR_ID] [--allow-standalone] [--commit] [--dry-run] [--shared-root PATH] [--json]` | action | Explicit `Server -> Fleet`: record live agent directives (when single-file/empty) and `title`/`description` changes back into `openbot-fleet`. |
 | `leave [--host SLUG] [--keep-live-directives] [--commit] [--dry-run \| --yes] [--shared-root PATH] [--json]` | action | One-command clean removal from fleet: strip fleet/host directives from live `AGENTS.md` (keeping only each agent's own directives unless `--keep-live-directives`), remove `hosts/<host>/`, and clean `<Shared>/openbot-config/skills/fleet-sync/` (dry-run unless `--yes`). |
 | `verify [--shared-root PATH] [--json]` | query | Compare live `AGENTS.md` and `title`/`description` against `openbot-fleet`. Exit `0` clean, `3` drift or unconfigured. |
@@ -99,6 +100,17 @@ only if you intentionally want `AGENTS.md`-only sync for those agents).
   respects `CLAUDE.md` when `AGENTS.md` is absent). `title` and `description` are updated via
   OpenBot's Local Scripts API (`POST /v1/agents/<id>/profile`) when Local
   scripts is enabled on that agent.
+- **`sync-skills` is explicit `Server -> Fleet` for skill-owned directives:**
+  It reads each live agent's `.openbot/skills-lock.json` and templates from
+  `<workspace>/.agents/skills/<slug>/directives/*.md` (substituting only
+  `{{agent_slug}}`, `{{agent_name}}`, `{{agent_id}}`, and `{{host}}`), and
+  writes `hosts/<host>/agents/<slug>/directives/50-skills/<order>-<slug>.md`
+  with `managed_by: fleet-sync`, `source_skill`, `source_version`, and
+  `source_hash`. When a skill is removed or disabled on an agent, its managed
+  file is flipped to `enabled: false` (audit trail stays visible in
+  `render.py --list`) unless `--prune` is passed. Set `locked: true` in a
+  managed file's frontmatter to prevent `sync-skills` from overwriting or
+  disabling it for that agent. Run `apply` + `verify` after `sync-skills`.
 - **`capture` is manual and conservative:** It updates `profile.json` and, when
   changed and single-file/empty, the agent's `directives/` file (`00-role.md` by
   default). When an agent's `directives/` holds multiple fragment files and live

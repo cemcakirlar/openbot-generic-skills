@@ -13,23 +13,19 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Mapping
 
-from openbot_skillkit import files, net, paths as skill_paths, sqlite_ro
+from openbot_skillkit import directives as directives_mod, files, net, paths as skill_paths, sqlite_ro
 
 HOST_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,30}$")
 AGENT_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 SAFE_AGENT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-NUMERIC_PREFIX_RE = re.compile(r"^(\d+)")
 ROLE_HEADING_RE = re.compile(r"(?im)^#\s+Role\s+Specifics\b")
-OPENING_FENCE_RE = re.compile(r"\A---[ \t]*\n")
-CLOSING_FENCE_RE = re.compile(r"\n---[ \t]*(?:\n|\Z)")
-FRONTMATTER_KV_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*\s*:")
-REQUIRED_FRONTMATTER_KEYS = ("enabled",)
 OPEN_CODE_FENCE_RE = re.compile(r"^\s*(```+|~~~+)")
 CLOSE_CODE_FENCE_RE = re.compile(r"^\s*(```+|~~~+)\s*$")
 PEM_BEGIN_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
 PEM_END_RE = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
 MANAGED_HEADER = "<!-- openbot-fleet:managed -->"
 AGENT_MARKER = "<!-- openbot-fleet:agent-directives -->"
+SKILLS_DIRECTIVES_SUBDIR = "50-skills"
 INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md")
 MAX_NAME_CHARS = 80
 MAX_TITLE_CHARS = 120
@@ -734,61 +730,13 @@ def normalize_text(text: str) -> str:
     return text.replace("\r\n", "\n").strip()
 
 
-def _split_frontmatter_raw(raw: str) -> tuple[str | None, list[str], str]:
-    cleaned = raw.lstrip("\ufeff").replace("\r\n", "\n")
-    open_match = OPENING_FENCE_RE.match(cleaned)
-    if not open_match:
-        return None, [], cleaned.strip()
-
-    after_open = cleaned[open_match.end() :]
-    if after_open.startswith("\n"):
-        return None, [], cleaned.strip()
-
-    close_match = CLOSING_FENCE_RE.search(after_open)
-    if close_match is None:
-        raise FleetError("unclosed YAML frontmatter in directive fragment")
-
-    header_block = after_open[: close_match.start()]
-    non_empty = [
-        ln.strip()
-        for ln in header_block.splitlines()
-        if ln.strip() and not ln.strip().startswith("#")
-    ]
-    if not non_empty:
-        raise FleetError(f"missing required frontmatter key(s): {', '.join(REQUIRED_FRONTMATTER_KEYS)}")
-    if not all(FRONTMATTER_KV_RE.match(ln) for ln in non_empty):
-        if any(FRONTMATTER_KV_RE.match(ln) for ln in non_empty):
-            raise FleetError("invalid YAML frontmatter in directive fragment")
-        return None, [], cleaned.strip()
-
-    header_text = cleaned[: open_match.end() + close_match.end()].rstrip()
-    body = after_open[close_match.end() :].strip()
-    return header_text, non_empty, body
-
-
 def parse_fragment(raw: str) -> tuple[bool, str]:
     """Return (enabled, body) from a Markdown fragment (optional YAML frontmatter)."""
-    header_text, non_empty, body = _split_frontmatter_raw(raw)
-    if header_text is None:
-        return True, body
-    seen_keys: set[str] = set()
-    enabled = True
-    for line in non_empty:
-        key, val = line.split(":", 1)
-        key = key.strip().lower()
-        seen_keys.add(key)
-        if key == "enabled":
-            norm = val.strip().strip("\"'").lower()
-            if norm in ("false", "0", "no", "off"):
-                enabled = False
-            elif norm in ("true", "1", "yes", "on"):
-                enabled = True
-            else:
-                raise FleetError(f"invalid fragment enabled value: {val!r}")
-    missing = [req for req in REQUIRED_FRONTMATTER_KEYS if req not in seen_keys]
-    if missing:
-        raise FleetError(f"missing required frontmatter key(s): {', '.join(missing)}")
-    return enabled, body
+    try:
+        enabled, _, body = directives_mod.parse_fragment(raw)
+        return enabled, body
+    except directives_mod.DirectiveError as exc:
+        raise FleetError(str(exc)) from exc
 
 
 def with_frontmatter(
@@ -798,17 +746,11 @@ def with_frontmatter(
     default_frontmatter: bool = True,
 ) -> str:
     """Wrap fragment Markdown body preserving existing frontmatter (or plain style)."""
-    header: str | None = '---\nenabled: true\nreason: ""\n---' if default_frontmatter else None
-    if existing_raw is not None:
-        try:
-            existing_header, _, _ = _split_frontmatter_raw(existing_raw)
-            header = existing_header
-        except FleetError:
-            pass
-    cleaned_body = body.strip()
-    if header is None:
-        return f"{cleaned_body}\n" if cleaned_body else ""
-    return f"{header}\n\n{cleaned_body}\n" if cleaned_body else f"{header}\n"
+    return directives_mod.wrap_frontmatter(
+        body,
+        existing_raw=existing_raw,
+        default_frontmatter=default_frontmatter,
+    )
 
 
 def _read_plain_text(path: Path, label: str) -> str:
@@ -817,34 +759,12 @@ def _read_plain_text(path: Path, label: str) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def _sort_key(path: Path) -> tuple[int, int, str]:
-    match = NUMERIC_PREFIX_RE.match(path.name)
-    if match:
-        return (0, int(match.group(1)), path.name)
-    return (1, 0, path.name)
-
-
 def list_fragment_files(folder: Path) -> list[Path]:
     """Return ordered Markdown fragment paths recursively inside a directives/ directory."""
-    if not folder.exists():
-        return []
-    if folder.is_symlink():
-        raise FleetError(f"{folder} must not be a symlink")
-    if not folder.is_dir():
-        raise FleetError(f"{folder} is not a directory")
-    found: list[Path] = []
-    for path in sorted(folder.iterdir(), key=_sort_key):
-        if path.name.startswith((".", "_", "-")):
-            continue
-        if path.is_symlink():
-            raise FleetError(f"directive entry must not be a symlink: {path}")
-        if path.is_dir():
-            found.extend(list_fragment_files(path))
-            continue
-        if not path.is_file() or path.suffix != ".md":
-            continue
-        found.append(path)
-    return found
+    try:
+        return directives_mod.list_fragment_files(folder)
+    except directives_mod.DirectiveError as exc:
+        raise FleetError(str(exc)) from exc
 
 
 def render_fragments_dir(folder: Path) -> str:
@@ -854,6 +774,206 @@ def render_fragments_dir(folder: Path) -> str:
         if enabled and body:
             parts.append(body)
     return "\n\n".join(parts)
+
+
+def plan_skill_directives(
+    *,
+    host: str,
+    slug: str,
+    agent_name: str,
+    agent_id: str,
+    workspace: Path,
+    agent_directives_dir: Path,
+    prune: bool = False,
+) -> list[dict[str, Any]]:
+    """Compute per-skill directive actions under ``agents/<slug>/directives/50-skills/``."""
+    try:
+        active_skills = directives_mod.read_active_workspace_skills(workspace)
+    except directives_mod.DirectiveError as exc:
+        raise FleetError(f"{slug}@{host}: {exc}") from exc
+
+    variables = {
+        "agent_slug": slug,
+        "agent_name": agent_name,
+        "agent_id": agent_id,
+        "host": host,
+    }
+    desired: dict[str, dict[str, Any]] = {}
+    for skill in active_skills:
+        templates: list[Path] = skill["templates"]
+        if not templates:
+            continue
+        rendered_parts: list[str] = []
+        template_version = ""
+        for tpl_path in templates:
+            raw_tpl = _read_plain_text(tpl_path, str(tpl_path))
+            try:
+                enabled, meta, body = directives_mod.parse_fragment(raw_tpl)
+            except directives_mod.DirectiveError as exc:
+                raise FleetError(f"{slug}@{host} ({skill['slug']}): {exc}") from exc
+            if not enabled or not body:
+                continue
+            if not template_version and meta.get("source_version"):
+                template_version = meta["source_version"]
+            try:
+                rendered_parts.append(directives_mod.render_template(body, variables))
+            except directives_mod.DirectiveError as exc:
+                raise FleetError(f"{slug}@{host} ({skill['slug']}/{tpl_path.name}): {exc}") from exc
+        if not rendered_parts:
+            continue
+        rendered_body = "\n\n".join(rendered_parts)
+        if secret_matches(rendered_body):
+            raise FleetError(
+                f"refusing to inject secret-like content from skill {skill['slug']!r} for {slug}@{host}"
+            )
+        filename = f"{int(skill['order']):02d}-{skill['slug']}.md"
+        source_version = template_version or str(skill.get("version") or "")
+        source_hash = directives_mod.sha256_text(rendered_body)
+        fields: dict[str, str | bool | int] = {
+            "enabled": True,
+            "reason": f"managed from installed skill {skill['slug']}",
+            "managed_by": "fleet-sync",
+            "source_skill": str(skill["slug"]),
+            "source_version": source_version,
+            "source_hash": source_hash,
+        }
+        desired[filename] = {
+            "skill": str(skill["slug"]),
+            "filename": filename,
+            "source_version": source_version,
+            "source_hash": source_hash,
+            "body": rendered_body,
+            "content": directives_mod.wrap_frontmatter(rendered_body, fields=fields),
+        }
+
+    skills_dir = agent_directives_dir / SKILLS_DIRECTIVES_SUBDIR
+    if skills_dir.is_symlink():
+        raise FleetError(f"{skills_dir} must not be a symlink")
+    if skills_dir.exists() and not skills_dir.is_dir():
+        raise FleetError(f"{skills_dir} is not a directory")
+
+    existing: dict[str, tuple[Path, str, bool, dict[str, str], str]] = {}
+    if skills_dir.is_dir():
+        for path in sorted(skills_dir.iterdir(), key=directives_mod.fragment_sort_key):
+            if path.name.startswith("."):
+                continue
+            if path.is_symlink():
+                raise FleetError(f"{path} must not be a symlink")
+            if not path.is_file() or path.suffix != ".md":
+                continue
+            raw = path.read_text(encoding="utf-8")
+            try:
+                enabled, meta, body = directives_mod.parse_fragment(raw)
+            except directives_mod.DirectiveError as exc:
+                raise FleetError(f"{slug}@{host} ({path.name}): {exc}") from exc
+            existing[path.name] = (path, raw, enabled, meta, body)
+
+    actions: list[dict[str, Any]] = []
+    for filename in sorted(set(desired) | set(existing)):
+        target_path = skills_dir / filename
+        if filename in desired and filename not in existing:
+            spec = desired[filename]
+            actions.append(
+                {
+                    "agent": f"{slug}@{host}",
+                    "skill": spec["skill"],
+                    "file": f"{SKILLS_DIRECTIVES_SUBDIR}/{filename}",
+                    "path": target_path,
+                    "action": "create",
+                    "content": spec["content"],
+                }
+            )
+            continue
+        path, raw, cur_enabled, cur_meta, cur_body = existing[filename]
+        if cur_meta.get("managed_by") != "fleet-sync":
+            actions.append(
+                {
+                    "agent": f"{slug}@{host}",
+                    "skill": cur_meta.get("source_skill") or filename,
+                    "file": f"{SKILLS_DIRECTIVES_SUBDIR}/{filename}",
+                    "path": path,
+                    "action": "unmanaged",
+                    "content": None,
+                }
+            )
+            continue
+        if cur_meta.get("locked", "").strip().lower() in ("true", "1", "yes", "on"):
+            actions.append(
+                {
+                    "agent": f"{slug}@{host}",
+                    "skill": cur_meta.get("source_skill") or filename,
+                    "file": f"{SKILLS_DIRECTIVES_SUBDIR}/{filename}",
+                    "path": path,
+                    "action": "locked",
+                    "content": None,
+                }
+            )
+            continue
+        if filename in desired:
+            spec = desired[filename]
+            same = (
+                cur_enabled is True
+                and cur_meta.get("source_hash") == spec["source_hash"]
+                and cur_meta.get("source_version", "") == spec["source_version"]
+                and normalize_text(cur_body) == normalize_text(spec["body"])
+            )
+            actions.append(
+                {
+                    "agent": f"{slug}@{host}",
+                    "skill": spec["skill"],
+                    "file": f"{SKILLS_DIRECTIVES_SUBDIR}/{filename}",
+                    "path": path,
+                    "action": "unchanged" if same else "update",
+                    "content": None if same else spec["content"],
+                }
+            )
+            continue
+        # Skill is no longer installed/enabled (or stopped shipping directives)
+        skill_name = cur_meta.get("source_skill") or filename
+        if prune:
+            actions.append(
+                {
+                    "agent": f"{slug}@{host}",
+                    "skill": skill_name,
+                    "file": f"{SKILLS_DIRECTIVES_SUBDIR}/{filename}",
+                    "path": path,
+                    "action": "prune",
+                    "content": None,
+                }
+            )
+        elif cur_enabled:
+            try:
+                disabled_content = directives_mod.update_frontmatter_fields(
+                    raw,
+                    {
+                        "enabled": False,
+                        "reason": f"skill {skill_name} not installed or disabled on agent",
+                    },
+                )
+            except directives_mod.DirectiveError as exc:
+                raise FleetError(f"{slug}@{host} ({path.name}): {exc}") from exc
+            actions.append(
+                {
+                    "agent": f"{slug}@{host}",
+                    "skill": skill_name,
+                    "file": f"{SKILLS_DIRECTIVES_SUBDIR}/{filename}",
+                    "path": path,
+                    "action": "disable",
+                    "content": disabled_content,
+                }
+            )
+        else:
+            actions.append(
+                {
+                    "agent": f"{slug}@{host}",
+                    "skill": skill_name,
+                    "file": f"{SKILLS_DIRECTIVES_SUBDIR}/{filename}",
+                    "path": path,
+                    "action": "unchanged",
+                    "content": None,
+                }
+            )
+    return actions
 
 
 def read_fleet_directives(repo_dir: Path, host: str) -> tuple[str, str]:

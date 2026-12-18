@@ -33,6 +33,7 @@ import bootstrap as repo_bootstrap  # noqa: E402
 from openbot_skillkit import (  # noqa: E402
     config,
     console,
+    directives,
     env,
     files,
     gates,
@@ -1415,9 +1416,9 @@ class InstallTests(unittest.TestCase):
         self.assertIn("| 1 | dokploy-panel-access | 2.0.0 | installed, behind/differs from repo (refresh to update)", proc.stdout)
         self.assertIn("| 2 | dokploy-openbot-setup | 1.0.0 | not installed |", proc.stdout)
         self.assertIn("| 3 | hindsight-setup | 1.0.0 | not installed |", proc.stdout)
-        self.assertIn("| 4 | hindsight-memory | 1.0.0 | not installed |", proc.stdout)
+        self.assertIn("| 4 | hindsight-memory | 1.1.0 | not installed |", proc.stdout)
         self.assertIn("| 5 | hindsight-value-check | 1.0.0 | not installed |", proc.stdout)
-        self.assertIn("| 6 | fleet-sync | 2.0.0 | not installed |", proc.stdout)
+        self.assertIn("| 6 | fleet-sync | 2.1.0 | not installed |", proc.stdout)
         self.assertIn("other installed skills outside this repo:", proc.stdout)
         self.assertIn("| some-other-skill | 1 |", proc.stdout)
         self.assertNotIn("dokploy-panel-access, hindsight", proc.stdout)
@@ -1455,9 +1456,9 @@ class InstallTests(unittest.TestCase):
         self.assertIn("| 1 | dokploy-panel-access | 2.0.0 |", proc.stdout)
         self.assertIn("| 2 | dokploy-openbot-setup | 1.0.0 |", proc.stdout)
         self.assertIn("| 3 | hindsight-setup | 1.0.0 |", proc.stdout)
-        self.assertIn("| 4 | hindsight-memory | 1.0.0 |", proc.stdout)
+        self.assertIn("| 4 | hindsight-memory | 1.1.0 |", proc.stdout)
         self.assertIn("| 5 | hindsight-value-check | 1.0.0 |", proc.stdout)
-        self.assertIn("| 6 | fleet-sync | 2.0.0 |", proc.stdout)
+        self.assertIn("| 6 | fleet-sync | 2.1.0 |", proc.stdout)
         self.assertIn("install-guide <slug>", proc.stdout)
         self.assertIn("refresh-guide <slug>", proc.stdout)
         self.assertIn("repo url:", proc.stdout)
@@ -1854,6 +1855,75 @@ class ConsoleTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as caught:
                 parser.parse_args(["--unknown"])
         self.assertEqual(caught.exception.code, 1)
+
+
+class DirectivesTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="skillkit-directives-")
+        self.tmp = pathlib.Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_frontmatter_and_template_rendering(self) -> None:
+        self.assertEqual(directives.parse_fragment("# Plain\n"), (True, {}, "# Plain"))
+        enabled, meta, body = directives.parse_fragment(
+            '---\nenabled: false\nreason: "paused"\nsource_skill: demo\n---\n\n# Body\n'
+        )
+        self.assertFalse(enabled)
+        self.assertEqual(meta["reason"], "paused")
+        self.assertEqual(meta["source_skill"], "demo")
+        self.assertEqual(body, "# Body")
+        with self.assertRaises(directives.DirectiveError):
+            directives.parse_fragment("---\nreason: missing enabled\n---\n\n# Body\n")
+
+        rendered = directives.render_template(
+            "Bank: {{agent_slug}}@{{host}} ({{agent_name}} / {{agent_id}})",
+            {"agent_slug": "alice", "host": "home-server", "agent_name": "Alice", "agent_id": "agent-1"},
+        )
+        self.assertEqual(rendered, "Bank: alice@home-server (Alice / agent-1)")
+        with self.assertRaises(directives.DirectiveError):
+            directives.render_template("Bad: {{unknown_var}}", {"agent_slug": "alice"})
+
+        updated = directives.update_frontmatter_fields(
+            '---\nenabled: true\nmanaged_by: fleet-sync\n---\n\n# Kept\n',
+            {"enabled": False, "reason": "skill removed"},
+        )
+        en, m2, b2 = directives.parse_fragment(updated)
+        self.assertFalse(en)
+        self.assertEqual(m2["reason"], "skill removed")
+        self.assertEqual(m2["managed_by"], "fleet-sync")
+        self.assertEqual(b2, "# Kept")
+
+    def test_read_active_workspace_skills(self) -> None:
+        ws = self.tmp / "agent-ws"
+        (ws / ".openbot").mkdir(parents=True)
+        enabled_dir = ws / ".agents" / "skills" / "demo-mem" / "directives"
+        enabled_dir.mkdir(parents=True)
+        (ws / ".agents" / "skills" / "demo-mem" / "SKILL.md").write_text(
+            "---\nname: demo-mem\norder: 30\n---\n\n# Demo\n", encoding="utf-8"
+        )
+        (enabled_dir / "30-demo.md").write_text("# Demo rule\n", encoding="utf-8")
+        disabled_dir = ws / ".agents" / "skills" / "off-skill" / "directives"
+        disabled_dir.mkdir(parents=True)
+        (disabled_dir / "10-off.md").write_text("# Off\n", encoding="utf-8")
+        (ws / ".openbot" / "skills-lock.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "skills": {
+                        "local-skill-1": {"slug": "demo-mem", "name": "demo-mem", "version": 2},
+                        "local-skill-2": {"slug": "off-skill", "name": "off-skill", "version": 1, "enabled": False},
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        found = directives.read_active_workspace_skills(ws)
+        self.assertEqual([item["slug"] for item in found], ["demo-mem"])
+        self.assertEqual(found[0]["order"], 30)
+        self.assertEqual(found[0]["version"], "2")
+        self.assertEqual(len(found[0]["templates"]), 1)
 
 
 if __name__ == "__main__":

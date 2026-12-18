@@ -59,10 +59,11 @@ from openbot_skillkit import (  # noqa: E402
 import fleet_ops as ops  # noqa: E402
 
 SLUG = "fleet-sync"
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 SUMMARY = (
-    "Sync OpenBot host registration, 3-tier composed AGENTS.md directives, and "
-    "agent profile metadata (title, description) with an openbot-fleet repository."
+    "Sync OpenBot host registration, 3-tier composed AGENTS.md directives, "
+    "skill-injected directives, and agent profile metadata (title, description) "
+    "with an openbot-fleet repository."
 )
 DEFAULTS: dict[str, Any] = {
     "fleet_repo_path": "",
@@ -79,6 +80,7 @@ COMMANDS = {
     "register": "register this existing live host and its agents into openbot-fleet (--force to overwrite; --dry-run)",
     "unregister": "remove hosts/<host>/ from openbot-fleet only without touching live server (dry-run unless --yes)",
     "apply": "unidirectional Fleet -> Server: compose AGENTS.md from directives/ tiers and update profile title/description (--dry-run)",
+    "sync-skills": "explicit Server -> Fleet: mirror installed skills' directives/ templates into agents/<slug>/directives/50-skills/ (--dry-run, --prune)",
     "capture": "explicit Server -> Fleet: capture live agent directives and profile changes back to fleet (--dry-run)",
     "leave": "cleanly detach this host from fleet (strip fleet directives from live AGENTS.md, remove hosts/<host>/, clean skill data; dry-run unless --yes)",
     "verify": "compare live host and agents against openbot-fleet; exit 3 on drift or missing setup",
@@ -1139,6 +1141,136 @@ def cmd_apply(args: argparse.Namespace) -> int:
     return console.EXIT_OK if errors == 0 else console.EXIT_ERROR
 
 
+def cmd_sync_skills(args: argparse.Namespace) -> int:
+    cfg, err = _load_cfg(args.shared_root)
+    if err is not None:
+        msg = f"run setup first ({cfg.get('error')})"
+        console.emit(args.json, {"ok": False, "status": "not_configured", "ask": msg}, f"ASK: {msg}")
+        return err
+    try:
+        repo_dir, host, agents_root, openbot_config = _resolve_context(cfg, args.shared_root)
+        host_doc, fleet_agents = ops.load_fleet_host(repo_dir, host)
+        if host_doc is None:
+            raise ops.FleetError(f"host {host} is not registered in openbot-fleet; run register first")
+        live_agents, _, warnings = ops.load_live_agents(
+            agents_root=agents_root, openbot_config=openbot_config
+        )
+    except ops.FleetError as exc:
+        console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
+        return exc.exit_code
+
+    matched_entries = [
+        entry
+        for entry in fleet_agents
+        if not args.agent or _matches_agent_filter(args.agent, entry["slug"], host, entry["profile"])
+    ]
+    if args.agent and not matched_entries:
+        msg = f"no registered agent matches {args.agent!r} on host {host}"
+        console.emit(args.json, {"ok": False, "error": msg}, f"error: {msg}")
+        return console.EXIT_ERROR
+
+    all_actions: list[dict[str, Any]] = []
+    errors = 0
+    for entry in matched_entries:
+        slug = entry["slug"]
+        profile = dict(entry["profile"])
+        live = ops.match_live_agent(profile, slug, live_agents)
+        if live is None:
+            errors += 1
+            warnings.append(f"{slug}@{host}: missing on live host, skipped")
+            continue
+        try:
+            agent_actions = ops.plan_skill_directives(
+                host=host,
+                slug=slug,
+                agent_name=str(profile.get("name") or live["name"]),
+                agent_id=str(live["id"]),
+                workspace=pathlib.Path(str(live["workspace"])),
+                agent_directives_dir=entry["directives_dir"],
+                prune=bool(args.prune),
+            )
+        except ops.FleetError as exc:
+            errors += 1
+            warnings.append(str(exc))
+            continue
+        all_actions.extend(agent_actions)
+
+    mutating_actions = [a for a in all_actions if a["action"] in ("create", "update", "disable", "prune")]
+    if not args.dry_run and mutating_actions:
+        for item in mutating_actions:
+            target: pathlib.Path = item["path"]
+            if item["action"] == "prune":
+                if target.is_file() and not target.is_symlink():
+                    target.unlink()
+            else:
+                files.atomic_write_text(target, str(item["content"]), private=False)
+        try:
+            ops.run_fleet_check(repo_dir)
+        except ops.FleetError as exc:
+            console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
+            return exc.exit_code
+
+    commit_result = None
+    if args.commit and not args.dry_run and mutating_actions:
+        try:
+            commit_result = ops.git_commit_paths(
+                repo_dir,
+                [f"hosts/{host}"],
+                f"fleet: sync skill directives for {args.agent or host}",
+                git_name=args.git_name,
+                git_email=args.git_email,
+            )
+        except ops.FleetError as exc:
+            console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
+            return exc.exit_code
+
+    action_label = {
+        "create": "would_create" if args.dry_run else "created",
+        "update": "would_update" if args.dry_run else "updated",
+        "disable": "would_disable" if args.dry_run else "disabled",
+        "prune": "would_prune" if args.dry_run else "pruned",
+        "locked": "locked",
+        "unmanaged": "unmanaged",
+        "unchanged": "unchanged",
+    }
+    public_items = [
+        {
+            "agent": a["agent"],
+            "skill": a["skill"],
+            "file": a["file"],
+            "action": action_label[a["action"]],
+        }
+        for a in all_actions
+    ]
+    next_step = (
+        "run: python3 scripts/skill.py apply && python3 scripts/skill.py verify"
+        if mutating_actions
+        else "no skill directive changes needed"
+    )
+    payload = {
+        "ok": errors == 0,
+        "dry_run": bool(args.dry_run),
+        "host": host,
+        "changed_count": len(mutating_actions),
+        "items": public_items,
+        "commit": commit_result,
+        "warnings": warnings,
+        "next": next_step,
+    }
+    label = "dry-run sync-skills" if args.dry_run else "sync-skills"
+    lines = [f"{label}: {host} ({len(public_items)} entry(s), {len(mutating_actions)} changed, {errors} error(s))"]
+    if public_items:
+        lines.append("| Agent | Skill | File | Action |")
+        lines.append("| --- | --- | --- | --- |")
+        for item in public_items:
+            lines.append(f"| {item['agent']} | {item['skill']} | {item['file']} | {item['action']} |")
+    for warn in warnings:
+        lines.append(f"  warn: {warn}")
+    lines.append(f"next: {next_step}")
+    console.emit(args.json, payload, "\n".join(lines))
+    return console.EXIT_OK if errors == 0 else console.EXIT_ERROR
+
+
 def cmd_capture(args: argparse.Namespace) -> int:
     cfg, err = _load_cfg(args.shared_root)
     if err is not None:
@@ -1294,7 +1426,7 @@ def cmd_capture(args: argparse.Namespace) -> int:
                 existing_raw = target_file.read_text(encoding="utf-8") if target_file.is_file() else None
                 files.atomic_write_text(
                     target_file,
-                    ops.with_frontmatter(item["agent_out"], existing_raw),
+                    ops.with_frontmatter(item["agent_out"], existing_raw, default_frontmatter=False),
                     private=False,
                 )
         action = (
@@ -1640,6 +1772,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_apply.add_argument("--pull", action="store_true")
     p_apply.add_argument("--dry-run", action="store_true")
     p_apply.set_defaults(func=cmd_apply)
+
+    p_sync_sk = sub.add_parser("sync-skills", help=COMMANDS["sync-skills"])
+    add_common(p_sync_sk)
+    p_sync_sk.add_argument("--agent", default="")
+    p_sync_sk.add_argument(
+        "--prune",
+        action="store_true",
+        help="delete managed 50-skills/ files for removed/disabled skills instead of setting enabled: false",
+    )
+    p_sync_sk.add_argument("--commit", action="store_true")
+    p_sync_sk.add_argument("--git-name", default="")
+    p_sync_sk.add_argument("--git-email", default="")
+    p_sync_sk.add_argument("--dry-run", action="store_true")
+    p_sync_sk.set_defaults(func=cmd_sync_skills)
 
     p_cap = sub.add_parser("capture", help=COMMANDS["capture"])
     add_common(p_cap)

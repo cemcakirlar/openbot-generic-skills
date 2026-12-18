@@ -42,10 +42,15 @@ folder into `.agents/skills/` or `.claude/skills/` by hand.
   Never pick a bank from the list on your own.
 
 Hindsight is your primary long-term memory for work facts, decisions and
-lessons, at least as important as OpenBot's built-in saved memories and
-`_my_agent_notes.md`. Built-in saved memories hold only the small always-loaded
-core, and `_my_agent_notes.md` holds operating habits. A fact that belongs in
+lessons, at least as important as OpenBot's built-in saved memories. Built-in
+saved memories hold only the small always-loaded core. A fact that belongs in
 Hindsight is not copied into built-in memory.
+
+This skill ships a directive template at `directives/30-hindsight-memory.md`
+(using `{{agent_slug}}@{{host}}`). On fleet-managed hosts, run
+`fleet-sync sync-skills` followed by `fleet-sync apply` so enrolled agents
+receive the standing Hindsight policy (including the shared `fleet` bank rule)
+automatically under `hosts/<host>/agents/<slug>/directives/50-skills/`.
 
 ## Commands
 

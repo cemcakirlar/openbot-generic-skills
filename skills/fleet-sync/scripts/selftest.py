@@ -889,6 +889,158 @@ class FleetSyncSelftest(unittest.TestCase):
         self.assertTrue(any("push origin main" in step for step in payload["next"]))
         self.assertTrue(any("openbot.uninstall_skill" in step for step in payload["next"]))
 
+    def test_sync_skills_lifecycle(self) -> None:
+        self.assertEqual(
+            self.run_skill(
+                "setup",
+                "--shared-root",
+                str(self.shared),
+                "--fleet-repo-path",
+                str(self.fleet_repo),
+                "--host",
+                "alpha-host",
+                "--agents-root",
+                str(self.agents_root),
+                "--openbot-config",
+                str(self.openbot_config),
+                "--json",
+            ).returncode,
+            0,
+        )
+        self.assertEqual(
+            self.run_skill("register", "--shared-root", str(self.shared), "--commit", "--json").returncode,
+            0,
+        )
+
+        # Install the real hindsight-memory skill template into Alice's workspace only
+        alice_ws = self.agents_root / "agent-alpha01"
+        hm_src = REPO_ROOT / "skills" / "hindsight-memory"
+        hm_dst = alice_ws / ".agents" / "skills" / "hindsight-memory"
+        shutil.copytree(hm_src, hm_dst)
+        (alice_ws / ".openbot").mkdir(parents=True, exist_ok=True)
+        lock_file = alice_ws / ".openbot" / "skills-lock.json"
+        lock_file.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "skills": {
+                        "local-skill-hm": {
+                            "slug": "hindsight-memory",
+                            "name": "hindsight-memory",
+                            "version": 2,
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        # Dry-run sync-skills reports would_create without writing to fleet repo
+        dry = self.run_skill("sync-skills", "--shared-root", str(self.shared), "--dry-run", "--json")
+        self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
+        dry_data = json.loads(dry.stdout)
+        self.assertTrue(dry_data["dry_run"])
+        self.assertEqual(dry_data["items"][0]["action"], "would_create")
+        injected = self.fleet_repo / "hosts" / "alpha-host" / "agents" / "alice" / "directives" / "50-skills" / "30-hindsight-memory.md"
+        self.assertFalse(injected.exists())
+
+        # Live sync-skills writes 50-skills/30-hindsight-memory.md with rendered bank & fleet rule
+        res = self.run_skill("sync-skills", "--shared-root", str(self.shared), "--commit", "--json")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertTrue(injected.is_file())
+        content = injected.read_text(encoding="utf-8")
+        self.assertIn("managed_by: fleet-sync", content)
+        self.assertIn("source_skill: hindsight-memory", content)
+        self.assertIn("`alice@alpha-host`", content)
+        self.assertIn("Shared fleet bank", content)
+        self.assertIn("from:alice@alpha-host", content)
+        self.assertNotIn("{{", content)
+
+        # Unchanged re-run is a no-op
+        res_noop = self.run_skill("sync-skills", "--shared-root", str(self.shared), "--json")
+        self.assertEqual(res_noop.returncode, 0, res_noop.stdout + res_noop.stderr)
+        self.assertEqual(json.loads(res_noop.stdout)["changed_count"], 0)
+
+        # Apply + verify propagates injected Hindsight directive to Alice only, not Bob
+        self.assertEqual(self.run_skill("apply", "--shared-root", str(self.shared), "--json").returncode, 0)
+        alice_md = (alice_ws / "AGENTS.md").read_text(encoding="utf-8")
+        bob_md = (self.agents_root / "agent-beta02" / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("Hindsight is primary memory", alice_md)
+        self.assertIn("`alice@alpha-host`", alice_md)
+        self.assertNotIn("Hindsight is primary memory", bob_md)
+        self.assertEqual(self.run_skill("verify", "--shared-root", str(self.shared), "--json").returncode, 0)
+
+        # Verify hindsight-memory's own verify command accepts the injected AGENTS.md
+        hm_verify = subprocess.run(
+            [sys.executable, str(hm_src / "scripts" / "skill.py"), "verify", "--workspace", str(alice_ws), "--json"],
+            env={**os.environ, "OPENBOT_SKILLKIT_PATH": str(REPO_ROOT / "lib"), "OPENBOT_SHARED_DIR": str(self.shared)},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+        )
+        self.assertEqual(hm_verify.returncode, 0, hm_verify.stdout + hm_verify.stderr)
+        self.assertEqual(json.loads(hm_verify.stdout)["bank_id"], "alice@alpha-host")
+
+        # Unknown template variable fails cleanly without corrupting fleet repo
+        bad_skill = alice_ws / ".agents" / "skills" / "bad-tpl"
+        (bad_skill / "directives").mkdir(parents=True)
+        (bad_skill / "directives" / "10-bad.md").write_text("Bad {{unknown_token}}.\n", encoding="utf-8")
+        lock_file.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "skills": {
+                        "local-skill-hm": {"slug": "hindsight-memory", "name": "hindsight-memory", "version": 2},
+                        "local-skill-bad": {"slug": "bad-tpl", "name": "bad-tpl", "version": 1},
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        res_bad = self.run_skill("sync-skills", "--shared-root", str(self.shared), "--json")
+        self.assertEqual(res_bad.returncode, 1)
+        self.assertTrue(any("unknown template variable" in w for w in json.loads(res_bad.stdout)["warnings"]))
+
+        # Disabling skill flips managed file to enabled: false (audit trace kept!)
+        lock_file.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "skills": {
+                        "local-skill-hm": {
+                            "slug": "hindsight-memory",
+                            "name": "hindsight-memory",
+                            "version": 2,
+                            "enabled": False,
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        res_dis = self.run_skill("sync-skills", "--shared-root", str(self.shared), "--json")
+        self.assertEqual(res_dis.returncode, 0, res_dis.stdout + res_dis.stderr)
+        self.assertEqual(json.loads(res_dis.stdout)["items"][0]["action"], "disabled")
+        self.assertTrue(injected.is_file())
+        self.assertIn("enabled: false", injected.read_text(encoding="utf-8"))
+
+        # locked: true prevents overwrite/prune even when skill is removed
+        locked_text = injected.read_text(encoding="utf-8").replace("enabled: false", "enabled: true\nlocked: true", 1)
+        injected.write_text(locked_text, encoding="utf-8")
+        lock_file.write_text(json.dumps({"version": 1, "skills": {}}), encoding="utf-8")
+        res_lock = self.run_skill("sync-skills", "--shared-root", str(self.shared), "--prune", "--json")
+        self.assertEqual(res_lock.returncode, 0, res_lock.stdout + res_lock.stderr)
+        self.assertEqual(json.loads(res_lock.stdout)["items"][0]["action"], "locked")
+        self.assertTrue(injected.is_file())
+
+        # Removing locked: true + --prune deletes the file cleanly
+        injected.write_text(locked_text.replace("locked: true\n", ""), encoding="utf-8")
+        res_prune = self.run_skill("sync-skills", "--shared-root", str(self.shared), "--prune", "--json")
+        self.assertEqual(res_prune.returncode, 0, res_prune.stdout + res_prune.stderr)
+        self.assertEqual(json.loads(res_prune.stdout)["items"][0]["action"], "pruned")
+        self.assertFalse(injected.exists())
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(FleetSyncSelftest)
