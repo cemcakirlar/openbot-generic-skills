@@ -876,7 +876,13 @@ def cmd_register(args: argparse.Namespace) -> int:
             agent_dir = host_dir / "agents" / item["slug"]
             files.atomic_write_json(agent_dir / "profile.json", item["profile"], private=False)
             if item["write_directives"] and item["directive_target"] is not None:
-                files.atomic_write_text(item["directive_target"], item["agent_text"], private=False)
+                target_file = item["directive_target"]
+                existing_raw = target_file.read_text(encoding="utf-8") if target_file.is_file() else None
+                files.atomic_write_text(
+                    target_file,
+                    ops.with_frontmatter(item["agent_text"], existing_raw),
+                    private=False,
+                )
         if args.prune:
             for stale in stale_slugs:
                 stale_dir = host_dir / "agents" / stale
@@ -1284,7 +1290,13 @@ def cmd_capture(args: argparse.Namespace) -> int:
         if not args.dry_run and changes:
             files.atomic_write_json(item["entry"]["profile_path"], item["new_profile"], private=False)
             if item["directives_changed"]:
-                files.atomic_write_text(item["target_directive_file"], item["agent_out"], private=False)
+                target_file = item["target_directive_file"]
+                existing_raw = target_file.read_text(encoding="utf-8") if target_file.is_file() else None
+                files.atomic_write_text(
+                    target_file,
+                    ops.with_frontmatter(item["agent_out"], existing_raw),
+                    private=False,
+                )
         action = (
             "no_change"
             if not changes

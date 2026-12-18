@@ -23,6 +23,7 @@ ROLE_HEADING_RE = re.compile(r"(?im)^#\s+Role\s+Specifics\b")
 OPENING_FENCE_RE = re.compile(r"\A---[ \t]*\n")
 CLOSING_FENCE_RE = re.compile(r"\n---[ \t]*(?:\n|\Z)")
 FRONTMATTER_KV_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*\s*:")
+REQUIRED_FRONTMATTER_KEYS = ("enabled",)
 OPEN_CODE_FENCE_RE = re.compile(r"^\s*(```+|~~~+)")
 CLOSE_CODE_FENCE_RE = re.compile(r"^\s*(```+|~~~+)\s*$")
 PEM_BEGIN_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
@@ -733,50 +734,81 @@ def normalize_text(text: str) -> str:
     return text.replace("\r\n", "\n").strip()
 
 
-def parse_fragment(raw: str) -> tuple[bool, str]:
-    """Return (enabled, body) from a Markdown fragment with optional frontmatter."""
+def _split_frontmatter_raw(raw: str) -> tuple[str | None, list[str], str]:
     cleaned = raw.lstrip("\ufeff").replace("\r\n", "\n")
-    enabled = True
     open_match = OPENING_FENCE_RE.match(cleaned)
-    if open_match:
-        after_open = cleaned[open_match.end() :]
-        close_match = CLOSING_FENCE_RE.search(after_open)
-        if close_match is None:
-            first_lines = [
-                ln.strip()
-                for ln in after_open.splitlines()[:5]
-                if ln.strip() and not ln.strip().startswith("#")
-            ]
-            looks_like_yaml = not after_open.startswith("\n") and (
-                not first_lines or bool(FRONTMATTER_KV_RE.match(first_lines[0]))
-            )
-            if looks_like_yaml or any(ln.lower().startswith(("enabled:", "reason:")) for ln in first_lines):
-                raise FleetError("unclosed YAML frontmatter in directive fragment")
-            return True, cleaned.strip()
+    if not open_match:
+        return None, [], cleaned.strip()
 
-        header_block = after_open[: close_match.start()]
-        non_empty = [
-            ln.strip()
-            for ln in header_block.splitlines()
-            if ln.strip() and not ln.strip().startswith("#")
-        ]
-        if not header_block.startswith("\n") and non_empty and all(FRONTMATTER_KV_RE.match(ln) for ln in non_empty):
-            body = after_open[close_match.end() :].strip()
-            for line in non_empty:
-                key, val = line.split(":", 1)
-                key = key.strip().lower()
-                if key == "enabled":
-                    norm = val.strip().strip("\"'").lower()
-                    if norm in ("false", "0", "no", "off"):
-                        enabled = False
-                    elif norm in ("true", "1", "yes", "on"):
-                        enabled = True
-                    else:
-                        raise FleetError(f"invalid fragment enabled value: {val!r}")
-                elif key != "reason":
-                    raise FleetError(f"unknown frontmatter key in fragment: {key!r}")
-            return enabled, body
-    return True, cleaned.strip()
+    after_open = cleaned[open_match.end() :]
+    if after_open.startswith("\n"):
+        return None, [], cleaned.strip()
+
+    close_match = CLOSING_FENCE_RE.search(after_open)
+    if close_match is None:
+        raise FleetError("unclosed YAML frontmatter in directive fragment")
+
+    header_block = after_open[: close_match.start()]
+    non_empty = [
+        ln.strip()
+        for ln in header_block.splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+    if not non_empty:
+        raise FleetError(f"missing required frontmatter key(s): {', '.join(REQUIRED_FRONTMATTER_KEYS)}")
+    if not all(FRONTMATTER_KV_RE.match(ln) for ln in non_empty):
+        if any(FRONTMATTER_KV_RE.match(ln) for ln in non_empty):
+            raise FleetError("invalid YAML frontmatter in directive fragment")
+        return None, [], cleaned.strip()
+
+    header_text = cleaned[: open_match.end() + close_match.end()].rstrip()
+    body = after_open[close_match.end() :].strip()
+    return header_text, non_empty, body
+
+
+def parse_fragment(raw: str) -> tuple[bool, str]:
+    """Return (enabled, body) from a Markdown fragment (optional YAML frontmatter)."""
+    header_text, non_empty, body = _split_frontmatter_raw(raw)
+    if header_text is None:
+        return True, body
+    seen_keys: set[str] = set()
+    enabled = True
+    for line in non_empty:
+        key, val = line.split(":", 1)
+        key = key.strip().lower()
+        seen_keys.add(key)
+        if key == "enabled":
+            norm = val.strip().strip("\"'").lower()
+            if norm in ("false", "0", "no", "off"):
+                enabled = False
+            elif norm in ("true", "1", "yes", "on"):
+                enabled = True
+            else:
+                raise FleetError(f"invalid fragment enabled value: {val!r}")
+    missing = [req for req in REQUIRED_FRONTMATTER_KEYS if req not in seen_keys]
+    if missing:
+        raise FleetError(f"missing required frontmatter key(s): {', '.join(missing)}")
+    return enabled, body
+
+
+def with_frontmatter(
+    body: str,
+    existing_raw: str | None = None,
+    *,
+    default_frontmatter: bool = True,
+) -> str:
+    """Wrap fragment Markdown body preserving existing frontmatter (or plain style)."""
+    header: str | None = '---\nenabled: true\nreason: ""\n---' if default_frontmatter else None
+    if existing_raw is not None:
+        try:
+            existing_header, _, _ = _split_frontmatter_raw(existing_raw)
+            header = existing_header
+        except FleetError:
+            pass
+    cleaned_body = body.strip()
+    if header is None:
+        return f"{cleaned_body}\n" if cleaned_body else ""
+    return f"{header}\n\n{cleaned_body}\n" if cleaned_body else f"{header}\n"
 
 
 def _read_plain_text(path: Path, label: str) -> str:

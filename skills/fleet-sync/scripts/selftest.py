@@ -215,7 +215,7 @@ class FleetSyncSelftest(unittest.TestCase):
         (self.fleet_repo / "directives").mkdir(parents=True)
         (self.fleet_repo / "hosts").mkdir(parents=True)
         (self.fleet_repo / "directives" / "00-base.md").write_text(
-            "# Standing Directives\n\n- Follow shared behavior directives.\n",
+            '---\nenabled: true\nreason: ""\n---\n\n# Standing Directives\n\n- Follow shared behavior directives.\n',
             encoding="utf-8",
         )
         (self.fleet_repo / "directives" / "10-disabled.md").write_text(
@@ -296,14 +296,25 @@ class FleetSyncSelftest(unittest.TestCase):
         self.assertTrue(role.startswith("# Role Specifics: Real"))
 
         # render_fragments_dir sorts recursively by leading numeric prefix (2- before 05-group/ before 10-)
+        # and accepts plain markdown without frontmatter alongside optional metadata
         nested_dir = self.tmp / "nested-directives"
         (nested_dir / "05-group").mkdir(parents=True)
         (nested_dir / "2-early.md").write_text("# Early\n", encoding="utf-8")
-        (nested_dir / "05-group" / "00-sub.md").write_text("# Sub\n", encoding="utf-8")
-        (nested_dir / "10-late.md").write_text("# Late\n", encoding="utf-8")
+        (nested_dir / "05-group" / "00-sub.md").write_text("---\nenabled: true\n---\n\n# Sub\n", encoding="utf-8")
+        (nested_dir / "10-late.md").write_text(
+            '---\nenabled: true\nversion: "1.0.0"\ndescription: "note"\n---\n\n# Late\n', encoding="utf-8"
+        )
         nested_rendered = ops.render_fragments_dir(nested_dir)
         self.assertLess(nested_rendered.index("# Early"), nested_rendered.index("# Sub"))
         self.assertLess(nested_rendered.index("# Sub"), nested_rendered.index("# Late"))
+        self.assertNotIn("version:", nested_rendered)
+
+        # unclosed frontmatter or frontmatter missing required 'enabled' raises FleetError
+        self.assertEqual(ops.parse_fragment("# Plain markdown\n"), (True, "# Plain markdown"))
+        with self.assertRaises(ops.FleetError):
+            ops.parse_fragment("---\nenabled: false\n\n# Unclosed heading\n")
+        with self.assertRaises(ops.FleetError):
+            ops.parse_fragment("---\nreason: missing enabled\n---\n\n# Body\n")
 
         # redact_lines masks full multiline PEM key bodies, not just BEGIN header
         pem_hdr = "-----BEGIN " + "PRIVATE KEY-----"
@@ -313,10 +324,7 @@ class FleetSyncSelftest(unittest.TestCase):
         self.assertTrue(all("REDACTED" in item for item in redacted[1:4]))
         self.assertEqual(redacted[4], "+after")
 
-        # unclosed frontmatter with enabled: false + markdown raises FleetError
-        with self.assertRaises(ops.FleetError):
-            ops.parse_fragment("---\nenabled: false\n\n# Unclosed heading\n")
-
+        # unclosed frontmatter already covered above; check resolve_fleet_repo next
         # initial_role_markdown wraps legacy instructions under # Role Specifics: <Name>
         legacy_with_h1 = "<!-- openbot-fleet:managed -->\n\n# Letticia\n\n## Hindsight memory\n\n- Keep notes.\n"
         self.assertEqual(
@@ -356,7 +364,7 @@ class FleetSyncSelftest(unittest.TestCase):
         ws_a = self.agents_root / "agent-a" / "developer" / "openbot-fleet"
         (ws_a / "directives").mkdir(parents=True)
         (ws_a / "hosts").mkdir(parents=True)
-        (ws_a / "directives" / "00-base.md").write_text("# Sibling\n", encoding="utf-8")
+        (ws_a / "directives" / "00-base.md").write_text("---\nenabled: true\n---\n\n# Sibling\n", encoding="utf-8")
 
         ws_b_skill = self.agents_root / "agent-b" / ".agents" / "skills" / "fleet-sync"
         ws_b_skill.mkdir(parents=True)
@@ -577,13 +585,13 @@ class FleetSyncSelftest(unittest.TestCase):
 
         # Edit fleet directives/ + add nested host directives/ -> apply
         (self.fleet_repo / "directives" / "00-base.md").write_text(
-            "# Standing Directives\n\n- Updated fleet-wide rule.\n",
+            "---\nenabled: true\n---\n\n# Standing Directives\n\n- Updated fleet-wide rule.\n",
             encoding="utf-8",
         )
         host_dir_d = self.fleet_repo / "hosts" / "alpha-host" / "directives" / "10-group"
         host_dir_d.mkdir(parents=True)
         (host_dir_d / "00-host.md").write_text(
-            "# Host Rules\n\n- Alpha host extra rule.\n",
+            "---\nenabled: true\n---\n\n# Host Rules\n\n- Alpha host extra rule.\n",
             encoding="utf-8",
         )
         alice_profile = self.fleet_repo / "hosts" / "alpha-host" / "agents" / "alice" / "profile.json"
@@ -678,7 +686,7 @@ class FleetSyncSelftest(unittest.TestCase):
             json.dumps({"schema": 1, "slug": "stale-ghost", "name": "Ghost", "title": "", "description": "Old."}),
             encoding="utf-8",
         )
-        (stale_dir / "directives" / "00-role.md").write_text("# Old\n", encoding="utf-8")
+        (stale_dir / "directives" / "00-role.md").write_text("---\nenabled: true\n---\n\n# Old\n", encoding="utf-8")
 
         # Partial Local scripts off: CLAUDE.md file fallback + blocked profile update
         self.state.add_agent(
@@ -700,7 +708,7 @@ class FleetSyncSelftest(unittest.TestCase):
 
         delta_role = self.fleet_repo / "hosts" / "alpha-host" / "agents" / "delta" / "directives" / "00-role.md"
         self.assertTrue(delta_role.is_file())
-        delta_role.write_text("Updated delta role.\n", encoding="utf-8")
+        delta_role.write_text("---\nenabled: true\n---\n\nUpdated delta role.\n", encoding="utf-8")
         res_delta = self.run_skill("apply", "--shared-root", str(self.shared), "--agent", "delta", "--json")
         self.assertEqual(res_delta.returncode, 0, res_delta.stdout + res_delta.stderr)
         self.assertIn("Updated delta role.", (self.agents_root / "agent-delta04" / "CLAUDE.md").read_text(encoding="utf-8"))
@@ -723,14 +731,14 @@ class FleetSyncSelftest(unittest.TestCase):
 
         # Oversized > 32,000 char AGENTS.md fails pre-flight cleanly
         saved_delta_role = delta_role.read_text(encoding="utf-8")
-        delta_role.write_text("x" * 32_100 + "\n", encoding="utf-8")
+        delta_role.write_text("---\nenabled: true\n---\n\n" + "x" * 32_100 + "\n", encoding="utf-8")
         res_oversize = self.run_skill("apply", "--shared-root", str(self.shared), "--agent", "delta", "--json")
         self.assertEqual(res_oversize.returncode, 1)
         self.assertEqual(json.loads(res_oversize.stdout)["results"][0]["action"], "failed")
         delta_role.write_text(saved_delta_role, encoding="utf-8")
 
         # When title also drifted while Local scripts is off, pre-flight fails without writing CLAUDE.md
-        delta_role.write_text("Should not write partially.\n", encoding="utf-8")
+        delta_role.write_text("---\nenabled: true\n---\n\nShould not write partially.\n", encoding="utf-8")
         delta_profile = self.fleet_repo / "hosts" / "alpha-host" / "agents" / "delta" / "profile.json"
         ddoc = json.loads(delta_profile.read_text(encoding="utf-8"))
         ddoc["title"] = "Editor"
@@ -740,7 +748,11 @@ class FleetSyncSelftest(unittest.TestCase):
         self.assertEqual(json.loads(res_blocked.stdout)["results"][0]["action"], "failed")
         self.assertNotIn("Should not write partially", (self.agents_root / "agent-delta04" / "CLAUDE.md").read_text(encoding="utf-8"))
 
-        # Live change -> capture --dry-run -> capture description/role/title/name
+        # Live change -> capture --dry-run -> capture description/role/title/name (preserving custom frontmatter)
+        alice_role.write_text(
+            '---\nenabled: true\nversion: "1.0.0"\n---\n\n# Role Specifics: Alice\n\n- Old bullet.\n',
+            encoding="utf-8",
+        )
         self.state.agents["agent-alpha01"]["description"] = "Captured live description."
         self.state.agents["agent-alpha01"]["title"] = "Staff QA"
         self.state.agents["agent-alpha01"]["name"] = "Alice Ren"
@@ -760,11 +772,13 @@ class FleetSyncSelftest(unittest.TestCase):
         self.assertEqual(captured_profile["description"], "Captured live description.")
         self.assertEqual(captured_profile["title"], "Staff QA")
         self.assertEqual(captured_profile["name"], "Alice Ren")
-        self.assertIn("- Captured role edit.", alice_role.read_text(encoding="utf-8"))
+        captured_role_text = alice_role.read_text(encoding="utf-8")
+        self.assertIn("- Captured role edit.", captured_role_text)
+        self.assertIn('version: "1.0.0"', captured_role_text)
 
         # Multi-file agent directives/: capture refuses changed instructions, allows profile-only change
         alice_extra = alice_role.parent / "10-extra.md"
-        alice_extra.write_text("# Extra\n\n- Extra bullet.\n", encoding="utf-8")
+        alice_extra.write_text("---\nenabled: true\n---\n\n# Extra\n\n- Extra bullet.\n", encoding="utf-8")
         self.assertEqual(self.run_skill("apply", "--shared-root", str(self.shared), "--agent", "alice", "--json").returncode, 0)
         self.state.agents["agent-alpha01"]["title"] = "Principal QA"
         self.state.write_db()

@@ -91,10 +91,12 @@ only if you intentionally want `AGENTS.md`-only sync for those agents).
   `directives/` folder (`directives/`, `hosts/<host>/directives/`, and
   `hosts/<host>/agents/<slug>/directives/`) is optional, may be empty, and
   traverses subfolders and `.md` fragments recursively by leading numeric prefix
-  (`00-`, `10-`, ...; skipping `.`/`_`/`-` files). Fragments with YAML
-  frontmatter `enabled: false` are skipped without renaming files. Rendered
-  `AGENTS.md` is capped at 32,000 chars (file fallback also respects `CLAUDE.md`
-  when `AGENTS.md` is absent). `title` and `description` are updated via
+  (`00-`, `10-`, ...; skipping `.`/`_`/`-` files). YAML frontmatter is optional
+  (plain Markdown files are enabled by default); when frontmatter is present,
+  `enabled` (`true` or `false`) is required, while `reason` and custom metadata
+  keys (e.g., `version`, `description`) are optional and stripped from rendered
+  `AGENTS.md`. Rendered `AGENTS.md` is capped at 32,000 chars (file fallback also
+  respects `CLAUDE.md` when `AGENTS.md` is absent). `title` and `description` are updated via
   OpenBot's Local Scripts API (`POST /v1/agents/<id>/profile`) when Local
   scripts is enabled on that agent.
 - **`capture` is manual and conservative:** It updates `profile.json` and, when

@@ -51,7 +51,9 @@ releases for now.
   `hosts/<host>/directives.md`, and `hosts/<host>/agents/<slug>/role.md` with
   one uniform optional `directives/` folder at fleet, host, and agent tiers
   (depth-first numeric-prefix traversal with no fallbacks or generated
-  `common.md`). Separate fleet/host directives from agent directives using
+  `common.md`; YAML frontmatter is optional for plain Markdown, while any
+  frontmatter block requires `enabled` and allows optional `reason` and custom
+  metadata keys, preserved on `capture`). Separate fleet/host directives from agent directives using
   `<!-- openbot-fleet:agent-directives -->`, create `hosts/<host>/directives/.gitkeep`
   and `directives/00-role.md` on `register`, and guard multi-file agent
   `directives/` in `capture` (removing `--include-common`).
