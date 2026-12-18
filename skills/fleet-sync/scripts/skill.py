@@ -59,7 +59,7 @@ from openbot_skillkit import (  # noqa: E402
 import fleet_ops as ops  # noqa: E402
 
 SLUG = "fleet-sync"
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 SUMMARY = (
     "Sync OpenBot host registration, composed AGENTS.md directives/roles, and "
     "agent profile metadata (title, description) with an openbot-fleet repository."
@@ -77,9 +77,10 @@ COMMANDS = {
     "status": "read-only summary of fleet registration and live agent drift",
     "gate": "deterministic wake decision for fleet-sync routine (supports --dry-run)",
     "register": "register this existing live host and its agents into openbot-fleet (--force to overwrite; --dry-run)",
-    "unregister": "remove hosts/<host>/ from openbot-fleet without touching live server (dry-run unless --yes)",
+    "unregister": "remove hosts/<host>/ from openbot-fleet only without touching live server (dry-run unless --yes)",
     "apply": "unidirectional Fleet -> Server: compose AGENTS.md and update profile title/description (--dry-run)",
     "capture": "explicit Server -> Fleet: capture live agent role and profile changes back to fleet (--dry-run)",
+    "leave": "cleanly detach this host from fleet (strip fleet directives from live AGENTS.md, remove hosts/<host>/, clean skill data; dry-run unless --yes)",
     "verify": "compare live host and agents against openbot-fleet; exit 3 on drift or missing setup",
     "uninstall": "list then remove only this skill's managed data folder (--dry-run | --yes)",
     "selftest": "run offline unit and end-to-end tests",
@@ -346,6 +347,60 @@ def _write_instruction_file_preserving_mode(path: pathlib.Path, content: str) ->
     files.atomic_write_text(path, content, private=False)
     if existing_mode is not None:
         files.guarded_chmod(path, existing_mode)
+
+
+def _write_live_instructions(
+    live: dict[str, Any],
+    conn: tuple[str, str] | None,
+    text: str,
+) -> str:
+    if live.get("api_accessible") and conn is not None:
+        written_name = ops.api_set_instructions(
+            conn, str(live["id"]), text, expected=live.get("instructions_text")
+        )
+        return f"{written_name}(api)"
+    ws = pathlib.Path(live["workspace"])
+    if not ws.is_dir():
+        raise ops.FleetError(f"workspace {ws} missing and Local scripts off")
+    target_file = ops.resolve_instruction_file(ws)
+    _write_instruction_file_preserving_mode(target_file, text)
+    return f"{target_file.name}(file)"
+
+
+def _remove_fleet_host_dir(
+    repo_dir: pathlib.Path,
+    host: str,
+    *,
+    dry_run: bool,
+    commit: bool,
+    git_name: str,
+    git_email: str,
+    commit_message: str,
+) -> tuple[bool, bool, dict[str, Any] | None]:
+    hosts_root = repo_dir / "hosts"
+    if hosts_root.is_symlink():
+        raise ops.FleetError("hosts/ must not be a symlink")
+    host_dir = hosts_root / host
+    if not files.is_within(host_dir, hosts_root):
+        raise ops.FleetError(f"host directory escapes hosts/: {host_dir}")
+    existed = host_dir.exists() or host_dir.is_symlink()
+    if not existed or dry_run:
+        return existed, False, None
+    sym = _has_symlink_in_tree(host_dir)
+    if sym is not None:
+        raise ops.FleetError(f"{sym} is a symlink; refusing to delete")
+    files.remove_tree(host_dir)
+    ops.run_fleet_check(repo_dir)
+    commit_result = None
+    if commit:
+        commit_result = ops.git_commit_paths(
+            repo_dir,
+            [f"hosts/{host}"],
+            commit_message,
+            git_name=git_name,
+            git_email=git_email,
+        )
+    return True, True, commit_result
 
 
 def cmd_describe(args: argparse.Namespace) -> int:
@@ -861,57 +916,30 @@ def cmd_unregister(args: argparse.Namespace) -> int:
         msg = f"run setup first ({cfg.get('error')})"
         console.emit(args.json, {"ok": False, "status": "not_configured", "ask": msg}, f"ASK: {msg}")
         return err
+    dry_run = bool(args.dry_run or not args.yes)
     try:
         repo_dir, cfg_host, _, _ = _resolve_context(cfg, args.shared_root)
         host = ops.require_host_slug((args.host or cfg_host).strip())
-        hosts_root = repo_dir / "hosts"
-        if hosts_root.is_symlink():
-            raise ops.FleetError("hosts/ must not be a symlink")
-        host_dir = hosts_root / host
-        if not files.is_within(host_dir, hosts_root):
-            raise ops.FleetError(f"host directory escapes hosts/: {host_dir}")
+        host_dir = repo_dir / "hosts" / host
+        existed, removed, commit_result = _remove_fleet_host_dir(
+            repo_dir,
+            host,
+            dry_run=dry_run,
+            commit=bool(args.commit),
+            git_name=args.git_name,
+            git_email=args.git_email,
+            commit_message=f"fleet: unregister {host}",
+        )
     except ops.FleetError as exc:
         console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
         return exc.exit_code
-
-    existed = host_dir.exists() or host_dir.is_symlink()
-    dry_run = bool(args.dry_run or not args.yes)
-    if existed and not dry_run:
-        sym = _has_symlink_in_tree(host_dir)
-        if sym is not None:
-            console.emit(
-                args.json,
-                {"ok": False, "error": f"{sym} is a symlink; refusing to delete"},
-                f"error: {sym} is a symlink; refusing to delete",
-            )
-            return console.EXIT_ERROR
-        files.remove_tree(host_dir)
-        try:
-            ops.run_fleet_check(repo_dir)
-        except ops.FleetError as exc:
-            console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
-            return exc.exit_code
-
-    commit_result = None
-    if existed and args.commit and not dry_run:
-        try:
-            commit_result = ops.git_commit_paths(
-                repo_dir,
-                [f"hosts/{host}"],
-                f"fleet: unregister {host}",
-                git_name=args.git_name,
-                git_email=args.git_email,
-            )
-        except ops.FleetError as exc:
-            console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
-            return exc.exit_code
 
     payload = {
         "ok": True,
         "dry_run": dry_run,
         "host": host,
         "existed": existed,
-        "removed": bool(existed and not dry_run),
+        "removed": removed,
         "commit": commit_result,
     }
     if not existed:
@@ -1031,32 +1059,12 @@ def cmd_apply(args: argparse.Namespace) -> int:
         applied: list[str] = []
         item_errors = 0
         if "AGENTS.md" in changes:
-            expected_md = item["expected_agents_md"]
-            if item["api_accessible"] and conn is not None:
-                try:
-                    written_name = ops.api_set_instructions(
-                        conn, live["id"], expected_md, expected=live.get("instructions_text")
-                    )
-                    applied.append(f"{written_name}(api)")
-                except (net.NetError, ops.FleetError) as exc:
-                    item_errors += 1
-                    errors += 1
-                    warnings.append(f"{item['id']}: failed to save AGENTS.md via API ({exc})")
-            else:
-                ws = live["workspace"]
-                if ws.is_dir():
-                    try:
-                        target_file = ops.resolve_instruction_file(ws)
-                        _write_instruction_file_preserving_mode(target_file, expected_md)
-                        applied.append(f"{target_file.name}(file)")
-                    except (OSError, ops.FleetError) as exc:
-                        item_errors += 1
-                        errors += 1
-                        warnings.append(f"{item['id']}: failed to write instructions ({exc})")
-                else:
-                    item_errors += 1
-                    errors += 1
-                    warnings.append(f"{item['id']}: workspace {ws} missing and Local scripts off")
+            try:
+                applied.append(_write_live_instructions(live, conn, item["expected_agents_md"]))
+            except (net.NetError, OSError, ops.FleetError) as exc:
+                item_errors += 1
+                errors += 1
+                warnings.append(f"{item['id']}: failed to update instructions ({exc})")
 
         if "title" in changes or "description" in changes:
             try:
@@ -1327,6 +1335,187 @@ def cmd_capture(args: argparse.Namespace) -> int:
     return console.EXIT_OK if errors == 0 else console.EXIT_ERROR
 
 
+def cmd_leave(args: argparse.Namespace) -> int:
+    cfg, err = _load_cfg(args.shared_root)
+    if err is not None:
+        msg = f"run setup first ({cfg.get('error')})"
+        console.emit(args.json, {"ok": False, "status": "not_configured", "ask": msg}, f"ASK: {msg}")
+        return err
+
+    dry_run = bool(args.dry_run or not args.yes)
+    try:
+        repo_dir, cfg_host, agents_root, openbot_config = _resolve_context(cfg, args.shared_root)
+        host = ops.require_host_slug((args.host or cfg_host).strip())
+        hosts_root = repo_dir / "hosts"
+        if hosts_root.is_symlink():
+            raise ops.FleetError("hosts/ must not be a symlink")
+        host_dir = hosts_root / host
+        if not files.is_within(host_dir, hosts_root):
+            raise ops.FleetError(f"host directory escapes hosts/: {host_dir}")
+        sym = _has_symlink_in_tree(host_dir)
+        if sym is not None:
+            raise ops.FleetError(f"{sym} is a symlink; refusing to remove")
+        if args.commit and (host_dir.exists() or host_dir.is_symlink()):
+            ops.check_clean_staged_index(repo_dir, [f"hosts/{host}"])
+        uninstall_entry = uninstall_mod.inspect(SLUG, args.shared_root)
+        if uninstall_entry["problems"]:
+            raise ops.FleetError("; ".join(uninstall_entry["problems"]))
+        report = _compute_drift(repo_dir, host, agents_root, openbot_config)
+    except ops.FleetError as exc:
+        console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
+        return exc.exit_code
+
+    conn = report["conn"]
+    warnings = list(report["warnings"])
+    plan_items: list[dict[str, Any]] = []
+    preflight_errors: list[str] = []
+
+    if report["registered"]:
+        source_rows = report["items"]
+    else:
+        source_rows = [
+            {
+                "id": f"{ops.slugify(live['name']) or live['id']}@{host}",
+                "slug": ops.slugify(live["name"]) or live["id"],
+                "status": "unregistered_live",
+                "live": live,
+                "profile": {"agents_md_mode": "standalone"},
+                "role_text": "",
+            }
+            for live in report["live_list"]
+        ]
+
+    for item in source_rows:
+        if item.get("status") == "missing_on_host":
+            warnings.append(f"{item['id']}: missing on live host; skipped AGENTS.md detach")
+            plan_items.append({"id": item["id"], "action": "skipped_missing_on_host", "changed": False})
+            continue
+        live = item["live"]
+        live_text = live.get("instructions_text")
+        mode = str((item.get("profile") or {}).get("agents_md_mode") or "composed")
+        detached = ops.detach_agents_md(
+            live_text,
+            str(item.get("role_text") or ""),
+            mode=mode,
+            keep_live_directives=bool(args.keep_live_directives),
+        )
+        needs_write = detached is not None and (
+            ops.MANAGED_HEADER in (live_text or "")
+            or ops.normalize_text(detached) != ops.normalize_text(live_text or "")
+        )
+        if not needs_write:
+            plan_items.append({"id": item["id"], "action": "no_change", "changed": False})
+            continue
+        diff = _unified_diff(live_text or "", detached or "", f"{item['slug']}/AGENTS.md")
+        writable = bool((live.get("api_accessible") and conn is not None) or pathlib.Path(live["workspace"]).is_dir())
+        if not writable:
+            preflight_errors.append(
+                f"{item['id']}: workspace {live['workspace']} missing and Local scripts off"
+            )
+        plan_items.append(
+            {
+                "id": item["id"],
+                "action": "would_detach" if dry_run else "detached",
+                "changed": True,
+                "live": live,
+                "target_md": detached,
+                "diff": diff,
+            }
+        )
+
+    if preflight_errors:
+        msg = "; ".join(preflight_errors)
+        console.emit(args.json, {"ok": False, "error": msg, "warnings": warnings}, f"error: {msg}")
+        return console.EXIT_ERROR
+
+    if not dry_run:
+        for entry in plan_items:
+            if not entry.get("changed"):
+                continue
+            try:
+                written = _write_live_instructions(entry["live"], conn, entry["target_md"])
+                entry["written_via"] = written
+            except (net.NetError, OSError, ops.FleetError) as exc:
+                msg = f"{entry['id']}: failed to update live instructions ({exc}); aborting before deleting fleet records"
+                console.emit(args.json, {"ok": False, "error": msg, "warnings": warnings}, f"error: {msg}")
+                return console.EXIT_ERROR
+
+    try:
+        host_existed, host_removed, commit_result = _remove_fleet_host_dir(
+            repo_dir,
+            host,
+            dry_run=dry_run,
+            commit=bool(args.commit),
+            git_name=args.git_name,
+            git_email=args.git_email,
+            commit_message=f"fleet: leave {host}",
+        )
+    except ops.FleetError as exc:
+        console.emit(args.json, {"ok": False, "error": str(exc), "warnings": warnings}, f"error: {exc}")
+        return exc.exit_code
+
+    skill_existed = uninstall_entry["status"] != "absent"
+    skill_removed = False
+    if skill_existed and not dry_run:
+        root = paths.config_home(args.shared_root)
+        folder = pathlib.Path(uninstall_entry["path"])
+        if folder.is_symlink() or not folder.is_dir() or not files.is_within(folder, root / "skills"):
+            msg = "skill folder changed before removal; refusing to delete"
+            console.emit(args.json, {"ok": False, "error": msg, "warnings": warnings}, f"error: {msg}")
+            return console.EXIT_ERROR
+        files.remove_tree(folder)
+        skill_removed = True
+
+    next_steps: list[str] = []
+    if commit_result and commit_result not in ("no change to commit", "no files to commit"):
+        next_steps.append(f"Run git -C {repo_dir} push origin main to publish the removal.")
+    elif host_existed:
+        next_steps.append(f"Commit and push the removal in {repo_dir} when ready.")
+    next_steps.append(
+        "Remove the installed fleet-sync skill using OpenBot's openbot.uninstall_skill tool "
+        "(never delete .agents/skills or .claude/skills folders by hand)."
+    )
+
+    clean_agents = [
+        {k: v for k, v in item.items() if k not in ("live", "target_md")}
+        for item in plan_items
+    ]
+    payload = {
+        "ok": True,
+        "dry_run": dry_run,
+        "host": host,
+        "keep_live_directives": bool(args.keep_live_directives),
+        "agents": clean_agents,
+        "fleet_host": {
+            "path": str(host_dir),
+            "existed": host_existed,
+            "removed": host_removed,
+            "commit": commit_result,
+        },
+        "skill_data": {
+            "path": uninstall_entry["path"],
+            "existed": skill_existed,
+            "removed": skill_removed,
+            "file_count": uninstall_entry["file_count"],
+        },
+        "warnings": warnings,
+        "next": next_steps,
+    }
+    label = "dry-run leave" if dry_run else "left fleet"
+    lines = [
+        f"{label}: {host} (agents={len(clean_agents)}, host_dir={'remove' if host_existed else 'absent'}, "
+        f"skill_data={'remove' if skill_existed else 'absent'})"
+    ]
+    for item in clean_agents:
+        lines.append(f"  - {item['id']}: {item['action']}")
+    for step in next_steps:
+        lines.append(f"next: {step}")
+    for warn in warnings:
+        lines.append(f"  warn: {warn}")
+    console.emit(args.json, payload, "\n".join(lines))
+    return console.EXIT_OK
+
+
 def cmd_uninstall(args: argparse.Namespace) -> int:
     return uninstall_mod.uninstall(
         SLUG,
@@ -1408,6 +1597,22 @@ def build_parser() -> argparse.ArgumentParser:
     mode_unreg.add_argument("--yes", action="store_true", help="confirm removal from openbot-fleet")
     mode_unreg.add_argument("--dry-run", action="store_true", help="preview removal only (default)")
     p_unreg.set_defaults(func=cmd_unregister)
+
+    p_leave = sub.add_parser("leave", help=COMMANDS["leave"])
+    add_common(p_leave)
+    p_leave.add_argument("--host", default="")
+    p_leave.add_argument(
+        "--keep-live-directives",
+        action="store_true",
+        help="strip only the fleet managed header while keeping shared/host rules in live AGENTS.md",
+    )
+    p_leave.add_argument("--commit", action="store_true")
+    p_leave.add_argument("--git-name", default="")
+    p_leave.add_argument("--git-email", default="")
+    mode_leave = p_leave.add_mutually_exclusive_group()
+    mode_leave.add_argument("--yes", action="store_true", help="confirm detaching host, removing hosts/<host>/, and cleaning skill data")
+    mode_leave.add_argument("--dry-run", action="store_true", help="preview leave changes only (default)")
+    p_leave.set_defaults(func=cmd_leave)
 
     p_apply = sub.add_parser("apply", help=COMMANDS["apply"])
     add_common(p_apply)

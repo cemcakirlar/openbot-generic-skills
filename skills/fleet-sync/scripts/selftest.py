@@ -215,7 +215,7 @@ class FleetSyncSelftest(unittest.TestCase):
         (self.fleet_repo / "directives" / "common.d").mkdir(parents=True)
         (self.fleet_repo / "hosts").mkdir(parents=True)
         (self.fleet_repo / "directives" / "common.d" / "00-base.md").write_text(
-            "# Standing Directives\n\n- Keep notes in `_my_agent_notes.md`.\n",
+            "# Standing Directives\n\n- Follow shared behavior directives.\n",
             encoding="utf-8",
         )
         (self.fleet_repo / "directives" / "common.d" / "10-disabled.md").write_text(
@@ -311,6 +311,25 @@ class FleetSyncSelftest(unittest.TestCase):
             ops.initial_role_markdown("", "Empty"),
             "# Role Specifics: Empty\n\n- Role details go here.\n",
         )
+
+        # detach_agents_md strips managed header & shared directives unless kept
+        composed_live = (
+            f"{ops.MANAGED_HEADER}\n\n# Standing Directives\n\n- Shared.\n\n"
+            "# Role Specifics: Alice\n\n- Role only.\n"
+        )
+        self.assertEqual(
+            ops.detach_agents_md(composed_live, "# Role Specifics: Alice\n\n- Fallback.\n"),
+            "# Role Specifics: Alice\n\n- Role only.\n",
+        )
+        kept = ops.detach_agents_md(
+            composed_live,
+            "# Role Specifics: Alice\n\n- Fallback.\n",
+            keep_live_directives=True,
+        )
+        self.assertIsNotNone(kept)
+        self.assertNotIn(ops.MANAGED_HEADER, kept or "")
+        self.assertIn("# Standing Directives", kept or "")
+        self.assertIn("# Role Specifics: Alice", kept or "")
 
         # resolve_fleet_repo does NOT scan sibling agent workspaces and blocks relative '..' escapes
         ws_a = self.agents_root / "agent-a" / "developer" / "openbot-fleet"
@@ -759,6 +778,63 @@ class FleetSyncSelftest(unittest.TestCase):
         res = self.run_skill("uninstall", "--shared-root", str(self.shared), "--yes", "--json")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertFalse((self.shared / "openbot-config" / "skills" / "fleet-sync").exists())
+
+    def test_leave_detaches_host_cleanly(self) -> None:
+        self.assertEqual(
+            self.run_skill(
+                "setup",
+                "--shared-root",
+                str(self.shared),
+                "--fleet-repo-path",
+                str(self.fleet_repo),
+                "--host",
+                "alpha-host",
+                "--agents-root",
+                str(self.agents_root),
+                "--openbot-config",
+                str(self.openbot_config),
+                "--json",
+            ).returncode,
+            0,
+        )
+        self.assertEqual(
+            self.run_skill("register", "--shared-root", str(self.shared), "--commit", "--json").returncode,
+            0,
+        )
+        self.assertEqual(
+            self.run_skill("apply", "--shared-root", str(self.shared), "--json").returncode,
+            0,
+        )
+        # Dry-run leave changes nothing on server, fleet repo, or skill config
+        dry_leave = self.run_skill("leave", "--shared-root", str(self.shared), "--json")
+        self.assertEqual(dry_leave.returncode, 0, dry_leave.stdout + dry_leave.stderr)
+        dry_payload = json.loads(dry_leave.stdout)
+        self.assertTrue(dry_payload["dry_run"])
+        self.assertTrue(dry_payload["fleet_host"]["existed"])
+        self.assertFalse(dry_payload["fleet_host"]["removed"])
+        self.assertTrue((self.fleet_repo / "hosts" / "alpha-host").is_dir())
+        self.assertIn(ops.MANAGED_HEADER, (self.agents_root / "agent-alpha01" / "AGENTS.md").read_text(encoding="utf-8"))
+
+        # Confirming --yes --commit detaches live AGENTS.md, deletes hosts/alpha-host + commits, removes skill data
+        real_leave = self.run_skill("leave", "--shared-root", str(self.shared), "--yes", "--commit", "--json")
+        self.assertEqual(real_leave.returncode, 0, real_leave.stdout + real_leave.stderr)
+        payload = json.loads(real_leave.stdout)
+        self.assertTrue(payload["ok"])
+        self.assertFalse(payload["dry_run"])
+        self.assertTrue(payload["fleet_host"]["removed"])
+        self.assertTrue(payload["skill_data"]["removed"])
+        self.assertFalse((self.fleet_repo / "hosts" / "alpha-host").exists())
+        self.assertFalse((self.shared / "openbot-config" / "skills" / "fleet-sync").exists())
+        alice_after = (self.agents_root / "agent-alpha01" / "AGENTS.md").read_text(encoding="utf-8")
+        bob_after = (self.agents_root / "agent-beta02" / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertNotIn(ops.MANAGED_HEADER, alice_after)
+        self.assertNotIn("# Standing Directives", alice_after)
+        self.assertIn("# Role Specifics: Alice", alice_after)
+        self.assertNotIn(ops.MANAGED_HEADER, bob_after)
+        self.assertNotIn("# Standing Directives", bob_after)
+        self.assertIn("Custom standalone instructions", bob_after)
+        self.assertTrue(any("push origin main" in step for step in payload["next"]))
+        self.assertTrue(any("openbot.uninstall_skill" in step for step in payload["next"]))
 
 
 if __name__ == "__main__":

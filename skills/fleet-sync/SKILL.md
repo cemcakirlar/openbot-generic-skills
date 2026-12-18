@@ -10,9 +10,7 @@ Outcome: multiple OpenBot servers and their `<slug>@<host>` agents share one
 clean `openbot-fleet` source of truth for `AGENTS.md` (shared directives + host
 additions + role) and profile metadata (`title`, `description`).
 
-Runtime-only files (`_my_agent_notes.md`, `skills-lock.json`, avatars, models,
-routines, and credentials) stay on the live host and are never mirrored into
-`openbot-fleet`.
+Runtime-only files (`skills-lock.json`, avatars, models, routines, and credentials) stay on the live host and are never mirrored into `openbot-fleet`.
 
 ## Runtime library
 
@@ -39,9 +37,10 @@ use `python scripts/skill.py <command>`).
 | `status [--shared-root PATH] [--json]` | query | Read-only check of registration state, fleet agents vs live agents, and drift summary. |
 | `gate [--force] [--dry-run] [--shared-root PATH] [--json]` | decision | Deterministic wake decision; last line `{"wakeAgent": bool, "reason": "..."}`. `--dry-run` does not update state. |
 | `register [--host SLUG] [--os OS] [--runtime RT] [--dokploy-app NAME] [--force] [--prune] [--pull] [--commit] [--dry-run] [--shared-root PATH] [--json]` | action | Register an existing live server as-is under `hosts/<host>/` in `openbot-fleet` (`--force` updates an existing registration; `--prune` removes stale agents). |
-| `unregister [--host SLUG] [--yes \| --dry-run] [--commit] [--shared-root PATH] [--json]` | action | Remove `hosts/<host>/` from `openbot-fleet` without touching the live server (dry-run by default; `--yes` applies). |
+| `unregister [--host SLUG] [--yes \| --dry-run] [--commit] [--shared-root PATH] [--json]` | action | Remove `hosts/<host>/` from `openbot-fleet` only, leaving live server and local skill config untouched (dry-run unless `--yes`). |
 | `apply [--agent SLUG_OR_ID] [--pull] [--dry-run] [--shared-root PATH] [--json]` | action | Unidirectional `Fleet -> Server`: render `AGENTS.md` and update changed `title`/`description` (`--dry-run` lists per-agent changes and diff). |
 | `capture [--agent SLUG_OR_ID] [--include-common] [--allow-standalone] [--commit] [--dry-run] [--shared-root PATH] [--json]` | action | Explicit `Server -> Fleet`: record live `AGENTS.md` role and `title`/`description` changes back into `openbot-fleet`. |
+| `leave [--host SLUG] [--keep-live-directives] [--commit] [--dry-run \| --yes] [--shared-root PATH] [--json]` | action | One-command clean removal from fleet: strip fleet directives from live `AGENTS.md` (keeping only each agent's role unless `--keep-live-directives`), remove `hosts/<host>/`, and clean `<Shared>/openbot-config/skills/fleet-sync/` (dry-run unless `--yes`). |
 | `verify [--shared-root PATH] [--json]` | query | Compare live `AGENTS.md` and `title`/`description` against `openbot-fleet`. Exit `0` clean, `3` drift or unconfigured. |
 | `uninstall [--dry-run \| --yes] [--shared-root PATH] [--json]` | action | Dry run lists this skill's data folder; `--yes` removes only `<Shared>/openbot-config/skills/fleet-sync/`. |
 | `selftest` | test | Run offline unit and fake-OpenBot end-to-end tests. |
@@ -100,3 +99,15 @@ only if you intentionally want `AGENTS.md`-only sync for those agents).
   fragment under `directives/common.d/` directly instead).
 - **`unregister` never deletes live data:** it defaults to dry-run and requires
   `--yes` to remove `hosts/<host>/` inside `openbot-fleet`.
+
+### Removing a host: `leave` vs `unregister` vs `uninstall`
+
+When the owner asks to remove this host from fleet (e.g. `"bu hostu fleetten kaldır"`):
+1. Preview with `python3 scripts/skill.py leave --dry-run --json` (or `--yes --commit` when explicitly confirmed).
+2. Execute the two external follow-up commands reported in `next`: `git -C <fleet_repo> push origin main` and `openbot.uninstall_skill` (`fleet-sync`).
+
+| Need | Command | Live `AGENTS.md` | `hosts/<host>/` | Local `fleet-sync` config |
+| --- | --- | --- | --- | --- |
+| Full clean exit from fleet | `leave --yes --commit` | Detached to role only (use `--keep-live-directives` to keep rules) | Removed + committed | Removed |
+| Remove repo entry only | `unregister --yes --commit` | Untouched | Removed + committed | Kept |
+| Remove skill config only | `uninstall --yes` | Untouched | Untouched | Removed |

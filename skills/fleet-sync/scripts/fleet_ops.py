@@ -667,6 +667,25 @@ def initial_role_markdown(raw_md: str, agent_name: str) -> str:
     return f"# Role Specifics: {agent_name}\n\n{cleaned}\n"
 
 
+def detach_agents_md(
+    live_text: str | None,
+    role_text: str,
+    *,
+    mode: str = "composed",
+    keep_live_directives: bool = False,
+) -> str | None:
+    """Compute post-leave live AGENTS.md without shared/host directives (unless kept)."""
+    if live_text is None:
+        return None
+    if keep_live_directives or mode == "standalone":
+        stripped = strip_managed_header(live_text).replace("\r\n", "\n").strip()
+        return f"{stripped}\n" if stripped else ""
+    split_mode, _, extracted_role = split_agents_md(live_text)
+    body = extracted_role if (split_mode == "composed" and extracted_role.strip()) else role_text
+    stripped = strip_managed_header(body).replace("\r\n", "\n").strip()
+    return f"{stripped}\n" if stripped else ""
+
+
 def compose_agents_md(
     common_text: str,
     host_directives_text: str,
@@ -936,16 +955,8 @@ def git_pull_ff(repo_dir: Path) -> str:
     return pull.stdout.strip() or "already up to date"
 
 
-def git_commit_paths(
-    repo_dir: Path,
-    rel_paths: list[str],
-    message: str,
-    *,
-    git_name: str = "",
-    git_email: str = "",
-) -> str:
-    if not rel_paths:
-        return "no files to commit"
+def check_clean_staged_index(repo_dir: Path, allowed_prefixes: list[str]) -> None:
+    """Abort if git index has staged changes outside allowed_prefixes."""
     env = _git_env()
     pre_staged = subprocess.run(
         ["git", "-C", str(repo_dir), "diff", "--cached", "--name-only"],
@@ -960,13 +971,29 @@ def git_commit_paths(
         raise FleetError(f"git diff --cached failed: {pre_staged.stderr.strip()}")
     staged_lines = [ln.strip() for ln in pre_staged.stdout.splitlines() if ln.strip()]
     unrelated = [
-        ln for ln in staged_lines if not any(ln == p or ln.startswith(p.rstrip("/") + "/") for p in rel_paths)
+        ln
+        for ln in staged_lines
+        if not any(ln == p or ln.startswith(p.rstrip("/") + "/") for p in allowed_prefixes)
     ]
     if unrelated:
         raise FleetError(
             "fleet repo has unrelated staged files in index; commit aborted: "
             + ", ".join(unrelated[:5])
         )
+
+
+def git_commit_paths(
+    repo_dir: Path,
+    rel_paths: list[str],
+    message: str,
+    *,
+    git_name: str = "",
+    git_email: str = "",
+) -> str:
+    if not rel_paths:
+        return "no files to commit"
+    env = _git_env()
+    check_clean_staged_index(repo_dir, rel_paths)
 
     add = subprocess.run(
         ["git", "-C", str(repo_dir), "add", "--all", "--", *rel_paths],
