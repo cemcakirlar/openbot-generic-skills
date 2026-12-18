@@ -14,6 +14,16 @@ name, and verified with `openbot status`.
 Everything runs over the Dokploy panel API with `DOKPLOY_API_KEY` resolved from
 the OpenBot vault or environment. No SSH, panel terminal, or browser needed.
 
+## Scope guardrail
+
+The internal `scripts/container_ops.py` schedule/file helpers exist **strictly**
+for this skill's own `register`, `host-status`, and `rename` commands. Never
+import `container_ops.py` directly or use Dokploy container file/schedule
+endpoints to transfer bundles, run ad-hoc shell scripts, or execute another
+skill inside a target host container. If a requested operation belongs to that
+host's own agent (such as enrolling itself in a fleet), stop and report that it
+must be run from the target host itself.
+
 ## Runtime library
 
 The installed skill folder ships `scripts/skill.py`, `scripts/container_ops.py`,

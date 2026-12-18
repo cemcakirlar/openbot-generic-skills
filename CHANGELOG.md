@@ -106,6 +106,11 @@ releases for now.
   folder and emits `compose_path` (`./docker/<slug>/docker-compose.yml`)
   deterministically without agents guessing paths, and `create` derives
   `--compose-path` from the pattern when omitted.
+- **Close cross-host injection loophole (`fleet-sync/SKILL.md`,
+  `dokploy-openbot-setup/SKILL.md`)**: explicitly enforce local-host-only
+  self-registration for `fleet-sync` and forbid reusing `container_ops.py` or
+  Dokploy file/schedule endpoints to inject bundles, ad-hoc scripts, or other
+  skills into a target container.
 - **Skill-injected directives (`openbot_skillkit.directives`, `fleet-sync` `2.1.0`,
   `hindsight-memory` `1.1.1`)**: add separate `fleet-sync sync-skills
   [--agent] [--prune] [--commit] [--dry-run]` command that reads each live

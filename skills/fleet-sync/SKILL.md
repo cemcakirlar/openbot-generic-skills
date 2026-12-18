@@ -78,6 +78,14 @@ only if you intentionally want `AGENTS.md`-only sync for those agents).
 
 ## Direction & safety rules
 
+- **Local host only (self-register):** Each host is solely responsible for
+  registering and syncing itself. `register`, `apply`, `sync-skills`, `capture`,
+  `leave`, and `verify` operate strictly on the calling host. **Never** bundle,
+  tar, base64-encode, copy, inject, or execute `fleet-sync`, `openbot_skillkit`,
+  or `openbot-fleet` inside another host or container (for example over Dokploy
+  file/schedule endpoints, Docker exec, or SSH). If asked to register or sync a
+  different host, stop immediately and tell the owner to run `fleet-sync` from
+  that target host itself.
 - **Stop and report on errors or drift:** On any non-zero exit code (`1` error,
   `2` `ASK:`, or `3` unexpected drift after `apply`), dirty/non-fast-forward
   git state, or pre-flight failure in `apply`, `sync-skills`, `register`, or
