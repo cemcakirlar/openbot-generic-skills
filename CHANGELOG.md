@@ -39,7 +39,8 @@ releases for now.
   OpenBot identifiers, and leaked host config values.
 - **Pilot & Hindsight skills**:
   - `dokploy-panel-access` (`2.0.0`, `order: 10`)
-  - `dokploy-openbot-setup` (`1.0.0`, `order: 15`): provision, deploy,
+  - `dokploy-openbot-setup` (`1.1.0`, `order: 15`): provision, deploy,
+    render host-derived Docker templates (`render-docker`),
     register (stdin one-time claim), inspect (`host-status`), rename, and
     delete containerized OpenBot hosts on Dokploy using `openbot_skillkit`
     and `integrations.dokploy` (`resolve_project`, `resolve_environment`,
@@ -84,6 +85,15 @@ releases for now.
   `paths.detect_server_name()` (along with its unused `shared_root` parameter)
   and `hindsight-value-check` (`discover_host_record`; explicit
   `--host-record PATH` remains supported).
+- **Bundled Docker templates & `render-docker` (`dokploy-openbot-setup` `1.1.0`)**:
+  added `templates/docker/{docker-compose.yml,Dockerfile}` and a deterministic
+  `render-docker` command (`--slug` / `--name`, `--output-dir`, `--base-image`,
+  `--force`, `--dry-run`) that emits host-derived names (`openbot-<slug>`,
+  `openbot-<slug>:latest`, `openbot-<slug>-net`, `openbot-<slug>-data`) without
+  coupling to any specific target repository.
+- **Stop-and-report guardrail (`fleet-sync/SKILL.md`)**: explicitly stop and
+  report non-zero exit codes, dirty/non-fast-forward git state, or pre-flight
+  failures instead of retrying blindly or editing files by hand.
 - **Skill-injected directives (`openbot_skillkit.directives`, `fleet-sync` `2.1.0`,
   `hindsight-memory` `1.1.1`)**: add separate `fleet-sync sync-skills
   [--agent] [--prune] [--commit] [--dry-run]` command that reads each live

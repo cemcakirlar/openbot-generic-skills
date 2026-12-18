@@ -675,6 +675,81 @@ class SkillSelftest(unittest.TestCase):
         self.assertEqual(fb.written, [("/work/claim", "")])
         self.assertEqual(stderr_buf2.getvalue(), "")
 
+    def test_render_docker_dry_run_write_and_guards(self) -> None:
+        out_dir = self.root / "rendered" / "docker"
+        dry = self._run(
+            "render-docker",
+            "--slug",
+            "alpha-host",
+            "--output-dir",
+            str(out_dir),
+            "--dry-run",
+            "--json",
+        )
+        self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
+        dry_data = json.loads(dry.stdout)
+        self.assertEqual(dry_data["status"], "dry_run")
+        self.assertEqual(dry_data["names"]["container"], "openbot-alpha-host")
+        self.assertEqual(dry_data["names"]["network"], "openbot-alpha-host-net")
+        self.assertEqual(dry_data["names"]["volume"], "openbot-alpha-host-data")
+        self.assertFalse(out_dir.exists())
+
+        real = self._run(
+            "render-docker",
+            "--slug",
+            "alpha-host",
+            "--output-dir",
+            str(out_dir),
+            "--base-image",
+            "ghcr.io/example/openbot:1.0",
+            "--json",
+        )
+        self.assertEqual(real.returncode, 0, real.stdout + real.stderr)
+        compose_text = (out_dir / "docker-compose.yml").read_text(encoding="utf-8")
+        dockerfile_text = (out_dir / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn('name: "openbot-alpha-host"', compose_text)
+        self.assertIn('name: "openbot-alpha-host-net"', compose_text)
+        self.assertIn('name: "openbot-alpha-host-data"', compose_text)
+        self.assertNotIn("{{", compose_text)
+        self.assertIn("FROM ghcr.io/example/openbot:1.0", dockerfile_text)
+        self.assertNotIn("{{", dockerfile_text)
+
+        refused = self._run(
+            "render-docker",
+            "--slug",
+            "alpha-host",
+            "--output-dir",
+            str(out_dir),
+            "--json",
+        )
+        self.assertEqual(refused.returncode, 1)
+        self.assertEqual(json.loads(refused.stdout)["status"], "file_exists")
+
+        forced = self._run(
+            "render-docker",
+            "--slug",
+            "beta-host",
+            "--output-dir",
+            str(out_dir),
+            "--force",
+            "--json",
+        )
+        self.assertEqual(forced.returncode, 0, forced.stdout + forced.stderr)
+        self.assertIn('name: "openbot-beta-host"', (out_dir / "docker-compose.yml").read_text(encoding="utf-8"))
+
+        bad_img = self._run(
+            "render-docker",
+            "--slug",
+            "alpha-host",
+            "--output-dir",
+            str(self.root / "bad-out"),
+            "--base-image",
+            "bad image; rm -rf /",
+            "--json",
+        )
+        self.assertEqual(bad_img.returncode, 1)
+        self.assertEqual(json.loads(bad_img.stdout)["status"], "invalid_base_image")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -46,6 +46,7 @@ from openbot_skillkit import (  # noqa: E402
     config as skill_config,
     console,
     env,
+    files,
     gates,
     net,
     paths,
@@ -64,7 +65,13 @@ from openbot_skillkit.integrations.dokploy import (  # noqa: E402
 import container_ops as ops  # noqa: E402
 
 SLUG = "dokploy-openbot-setup"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
+DEFAULT_BASE_IMAGE = "ghcr.io/nightly-labs/openbot:latest"
+DOCKER_TEMPLATES_DIR = SCRIPTS_DIR.parent / "templates" / "docker"
+DOCKER_TEMPLATE_FILES = ("docker-compose.yml", "Dockerfile")
+DOCKER_PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-zA-Z0-9_]+)\s*\}\}")
+SAFE_IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}$")
+SAFE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 SUMMARY = (
     "Provision and manage containerized OpenBot hosts on a Dokploy panel over "
     "its API: create compose apps, deploy, register with a one-time claim, "
@@ -88,6 +95,7 @@ COMMANDS = {
     "setup": "configure panel, project, template repository, and container work dir",
     "status": "read-only readiness check against the Dokploy panel (and optional host)",
     "gate": "deterministic wake decision: missing config/key or changed fingerprint",
+    "render-docker": "render docker-compose.yml and Dockerfile with host-derived names (--output-dir required; --dry-run)",
     "create": "create and deploy a host compose app (--name and --compose-path required; --dry-run)",
     "register": "register a deployed host with a one-time claim from stdin (--dry-run)",
     "host-status": "run openbot status inside a deployed host container",
@@ -1116,6 +1124,126 @@ def cmd_delete(args: Any) -> int:
     return console.EXIT_OK
 
 
+def docker_names(slug: str) -> dict[str, str]:
+    """Return deterministic host-derived Docker names for ``slug``."""
+    base = f"openbot-{slug}"
+    return {
+        "project": base,
+        "image": f"{base}:latest",
+        "container": base,
+        "hostname": base,
+        "network": f"{base}-net",
+        "volume": f"{base}-data",
+    }
+
+
+def render_docker_template(text: str, values: dict[str, str]) -> str:
+    """Substitute only whitelisted ``{{key}}`` placeholders from ``values``."""
+    unknown: list[str] = []
+
+    def _replace(match: re.Match[str]) -> str:
+        key = match.group(1)
+        if key not in values:
+            unknown.append(key)
+            return match.group(0)
+        return values[key]
+
+    rendered = DOCKER_PLACEHOLDER_RE.sub(_replace, text)
+    if unknown:
+        raise ValueError(f"unknown template placeholder(s): {', '.join(sorted(set(unknown)))}")
+    return rendered
+
+
+def cmd_render_docker(args: Any) -> int:
+    raw_slug = str(getattr(args, "slug", None) or "").strip()
+    raw_name = str(getattr(args, "name", None) or "").strip()
+    if raw_slug:
+        slug = paths.slugify(raw_slug, max_len=None)
+    elif raw_name:
+        try:
+            _, slug = _normalize_display_and_slug(raw_name)
+        except ValueError as exc:
+            return _emit_error(args.json, "invalid_name", str(exc))
+    else:
+        return _emit_error(args.json, "missing_target", "pass --slug or --name for render-docker")
+    if not SAFE_SLUG_RE.match(slug):
+        return _emit_error(args.json, "invalid_slug", f"invalid host slug: {slug!r}")
+
+    base_image = str(getattr(args, "base_image", None) or DEFAULT_BASE_IMAGE).strip()
+    if not SAFE_IMAGE_RE.match(base_image):
+        return _emit_error(args.json, "invalid_base_image", f"invalid base image reference: {base_image!r}")
+
+    output_raw = str(getattr(args, "output_dir", None) or "").strip()
+    if not output_raw:
+        return _emit_error(args.json, "missing_output_dir", "pass --output-dir <path>")
+    output_dir = pathlib.Path(output_raw).expanduser()
+    if output_dir.is_symlink():
+        return _emit_error(args.json, "unsafe_output_dir", f"output directory must not be a symlink: {output_dir}")
+    if output_dir.exists() and not output_dir.is_dir():
+        return _emit_error(args.json, "unsafe_output_dir", f"output path is not a directory: {output_dir}")
+
+    if not DOCKER_TEMPLATES_DIR.is_dir():
+        return _emit_error(args.json, "missing_templates", f"docker templates folder is missing: {DOCKER_TEMPLATES_DIR}")
+
+    names = docker_names(slug)
+    values = {**names, "base_image": base_image}
+    rendered_files: dict[str, str] = {}
+    for fname in DOCKER_TEMPLATE_FILES:
+        src = DOCKER_TEMPLATES_DIR / fname
+        if src.is_symlink() or not src.is_file():
+            return _emit_error(args.json, "missing_templates", f"template file is missing or unsafe: {src}")
+        dst = output_dir / fname
+        if dst.is_symlink():
+            return _emit_error(args.json, "unsafe_output_file", f"destination must not be a symlink: {dst}")
+        if dst.exists() and not bool(getattr(args, "force", False)):
+            return _emit_error(
+                args.json,
+                "file_exists",
+                f"{dst} already exists; pass --force to overwrite",
+            )
+        try:
+            rendered_files[fname] = render_docker_template(src.read_text(encoding="utf-8"), values)
+        except (OSError, ValueError) as exc:
+            return _emit_error(args.json, "render_failed", str(exc))
+
+    written_paths = [str(output_dir / fname) for fname in DOCKER_TEMPLATE_FILES]
+    if bool(getattr(args, "dry_run", False)):
+        payload = {
+            "ok": True,
+            "status": "dry_run",
+            "slug": slug,
+            "base_image": base_image,
+            "names": names,
+            "output_dir": str(output_dir),
+            "files": written_paths,
+        }
+        console.emit(
+            args.json,
+            payload,
+            f"dry run: would render {', '.join(DOCKER_TEMPLATE_FILES)} for '{slug}' into {output_dir}",
+        )
+        return console.EXIT_OK
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for fname, content in rendered_files.items():
+        files.atomic_write_text(output_dir / fname, content)
+    payload = {
+        "ok": True,
+        "status": "rendered",
+        "slug": slug,
+        "base_image": base_image,
+        "names": names,
+        "output_dir": str(output_dir),
+        "files": written_paths,
+    }
+    console.emit(
+        args.json,
+        payload,
+        f"rendered {', '.join(DOCKER_TEMPLATE_FILES)} for '{slug}' into {output_dir}",
+    )
+    return console.EXIT_OK
+
+
 def cmd_uninstall(args: Any) -> int:
     return uninstall_mod.uninstall(
         SLUG,
@@ -1170,6 +1298,16 @@ def build_parser() -> console.Parser:
     p.add_argument("--force", action="store_true")
     p.add_argument("--dry-run", action="store_true", help="report the decision without updating state")
     p.set_defaults(func=cmd_gate)
+
+    p = sub.add_parser("render-docker", help=COMMANDS["render-docker"])
+    console.add_shared_args(p)
+    p.add_argument("--slug", help="host slug (letters, digits, hyphens)")
+    p.add_argument("--name", help="display name folded into a slug when --slug is omitted")
+    p.add_argument("--output-dir", required=True, help="destination folder for docker-compose.yml and Dockerfile")
+    p.add_argument("--base-image", default=DEFAULT_BASE_IMAGE, help="base OpenBot container image")
+    p.add_argument("--force", action="store_true", help="overwrite existing rendered files")
+    p.add_argument("--dry-run", action="store_true", help="preview rendered targets without writing files")
+    p.set_defaults(func=cmd_render_docker)
 
     p = sub.add_parser("create", help=COMMANDS["create"])
     console.add_shared_args(p)

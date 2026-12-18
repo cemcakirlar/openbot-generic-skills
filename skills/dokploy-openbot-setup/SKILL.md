@@ -38,6 +38,7 @@ use `python scripts/skill.py <command>`).
 | `setup [options] [--dry-run] [--json]` | action | Validate/save config and manifest; probe `dokploy-panel-access` config and `DOKPLOY_URL` / `DOKPLOY_PANEL`; report key source. |
 | `status [--name NAME \| --slug SLUG \| --compose-id ID] [--json]` | query | Read-only check of config, vault key, Dokploy project/environment/provider, and optional target compose/container state. |
 | `gate [--force] [--dry-run] [--json]` | decision | Deterministic wake decision; last line `{"wakeAgent": bool, "reason": "..."}`. |
+| `render-docker (--slug SLUG \| --name DISPLAY) --output-dir PATH [--base-image IMAGE] [--force] [--dry-run] [--json]` | action | Render `templates/docker/{docker-compose.yml,Dockerfile}` with host-derived names (`openbot-<slug>`, `-net`, `-data`). |
 | `create --name DISPLAY --compose-path PATH [--no-deploy] [...] [--dry-run] [--json]` | action | Create a Dokploy compose app from the template repo, reconcile git fields, and deploy (unless `--no-deploy`). |
 | `register [--name DISPLAY \| --slug SLUG \| --compose-id ID] --claim-stdin [--dry-run] [--json]` | action | Spend a one-time claim from stdin inside the running container and apply display name. |
 | `host-status [--name NAME \| --slug SLUG \| --compose-id ID] [--json]` | query | Run `openbot status` inside the host container and print the result. |
@@ -75,6 +76,14 @@ hosts never share one compose file by accident.
 
 ## Host lifecycle
 
+0. **Optional Docker template render (`render-docker`):** When provisioning a
+   new Docker host that does not already have compose files, render this
+   skill's bundled `templates/docker/` files into the target folder (for
+   example `hosts/<slug>/docker/` in the repository configured as
+   `template_repository`). Rendered names are derived deterministically from
+   `<slug>`: `project`/`container`/`hostname` = `openbot-<slug>`, `image` =
+   `openbot-<slug>:latest`, `network` = `openbot-<slug>-net`, and `volume` =
+   `openbot-<slug>-data`. Existing files are never overwritten without `--force`.
 1. **Create and deploy (`create`):** Validates display name (`6..32` chars when
    folded to slug; short names are padded to 6 chars, names over 32 chars are
    refused), creates the compose app (`appName: openbot-<slug>`), reconciles git

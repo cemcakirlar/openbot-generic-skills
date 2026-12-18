@@ -24,6 +24,8 @@ from typing import Any, Sequence
 
 REPO_SLUG = "openbot-generic-skills"
 STANDARD_REPO_PATH = "developer/openbot-generic-skills"
+CONTAINER_TEMPLATE_RE = re.compile(r"^skills/[a-z0-9-]+/templates/docker/[^/]+$")
+CONTAINER_TEMPLATE_IGNORED_RULES = frozenset({"absolute_path", "os_only_command"})
 FIXTURE_PATH = "tests/doctor.fixtures"
 MAX_TEXT_BYTES = 1_000_000
 SKIP_DIRS = {
@@ -590,8 +592,15 @@ def check_repository(
         except UnicodeDecodeError:
             continue
         checked_files += 1
+        ignored_rules = (
+            CONTAINER_TEMPLATE_IGNORED_RULES
+            if CONTAINER_TEMPLATE_RE.match(rel)
+            else frozenset()
+        )
         for lineno, line in enumerate(content.splitlines(), 1):
             for rule, message in line_findings(line, host_values=host_values):
+                if rule in ignored_rules:
+                    continue
                 findings.append(
                     {
                         "file": rel,

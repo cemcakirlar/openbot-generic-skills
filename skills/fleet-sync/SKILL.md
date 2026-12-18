@@ -78,6 +78,12 @@ only if you intentionally want `AGENTS.md`-only sync for those agents).
 
 ## Direction & safety rules
 
+- **Stop and report on errors or drift:** On any non-zero exit code (`1` error,
+  `2` `ASK:`, or `3` unexpected drift after `apply`), dirty/non-fast-forward
+  git state, or pre-flight failure in `apply`, `sync-skills`, `register`, or
+  `verify`, stop immediately and report the concrete exit code, error, or
+  `ASK:` line to the owner. Never retry blindly, discard local changes, or edit
+  fleet/skill repository files or live `AGENTS.md` by hand to force a pass.
 - **Initial onboarding is `setup` -> `register` -> `apply` -> `verify`:**
   `register` always initializes every agent on the host in `composed` mode
   (wrapping pre-existing instructions under `# Role Specifics: <Name>` in
