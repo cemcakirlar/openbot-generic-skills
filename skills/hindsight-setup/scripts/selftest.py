@@ -202,6 +202,14 @@ class SkillSelftest(unittest.TestCase):
         self.assertEqual(self.json_out(proc)["status"], "invalid_value")
 
     def test_setup_saves_config_and_probes_server(self) -> None:
+        config_file = self.shared / "openbot-config" / "skills" / "hindsight-setup" / "config.json"
+        manifest_file = config_file.parent / "manifest.json"
+        dry = self.run_cli("setup", "--url", self.base, "--shared-root", str(self.shared), "--dry-run", "--json")
+        self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
+        self.assertTrue(self.json_out(dry)["dry_run"])
+        self.assertFalse(config_file.exists())
+        self.assertFalse(manifest_file.exists())
+
         proc = self.run_cli(
             "setup", "--url", self.base, "--shared-root", str(self.shared), "--json"
         )
@@ -210,8 +218,6 @@ class SkillSelftest(unittest.TestCase):
         self.assertEqual(data["status"], "configured")
         self.assertEqual(data["hindsight_url"], self.base)
         self.assertEqual(data["banks"], [])
-        config_file = self.shared / "openbot-config" / "skills" / "hindsight-setup" / "config.json"
-        manifest_file = config_file.parent / "manifest.json"
         self.assertTrue(config_file.is_file())
         self.assertTrue(manifest_file.is_file())
         saved = json.loads(config_file.read_text(encoding="utf-8"))
@@ -290,13 +296,16 @@ class SkillSelftest(unittest.TestCase):
             json.loads(proc.stdout.strip().splitlines()[-1]),
             {"wakeAgent": False, "reason": "unchanged"},
         )
+        gate_file = self.shared / "openbot-config" / "skills" / "hindsight-setup" / "state" / "gate.json"
+        gate_before = gate_file.read_text(encoding="utf-8")
         proc = self.run_cli(
-            "gate", "--shared-root", str(self.shared), "--status", "--force"
+            "gate", "--shared-root", str(self.shared), "--dry-run", "--force"
         )
         self.assertEqual(
             json.loads(proc.stdout.strip().splitlines()[-1]),
             {"wakeAgent": True, "reason": "forced"},
         )
+        self.assertEqual(gate_file.read_text(encoding="utf-8"), gate_before)
 
         self.state.health_fail = True
         proc = self.run_cli("verify", "--shared-root", str(self.shared), "--json")

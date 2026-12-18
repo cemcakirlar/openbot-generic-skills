@@ -140,6 +140,7 @@ def uninstall(
         "slug": skill,
         "path": entry["path"],
         "status": entry["status"],
+        "dry_run": not yes,
         "file_count": entry["file_count"],
         "total_bytes": entry["total_bytes"],
         "files": [item["path"] for item in entry["files"]],

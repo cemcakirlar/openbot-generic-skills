@@ -29,6 +29,7 @@ def run_setup(
     readiness: Readiness | None = None,
     owned: Iterable[str] = ("config.json", "state", "temp"),
     routine_patterns: Iterable[str] | None = None,
+    dry_run: bool = False,
 ) -> int:
     defaults = dict(defaults or {})
     provided = {
@@ -90,14 +91,21 @@ def run_setup(
             console.emit(as_json, payload, f"invalid {key}: {error}")
             return console.EXIT_ERROR
 
+    would_write: list[str] = []
     if not path.is_file() or existing != merged:
-        config.save(skill, merged, shared_root)
-    config.write_manifest(
-        skill,
-        owned=owned,
-        routine_patterns=routine_patterns,
-        shared_root=shared_root,
-    )
+        would_write.append(str(path))
+        if not dry_run:
+            config.save(skill, merged, shared_root)
+    manifest_file = paths.manifest_path(skill, shared_root)
+    if not manifest_file.is_file() or would_write:
+        would_write.append(str(manifest_file))
+    if not dry_run:
+        config.write_manifest(
+            skill,
+            owned=owned,
+            routine_patterns=routine_patterns,
+            shared_root=shared_root,
+        )
 
     result: dict[str, Any] = {"ready": True, "status": "configured", "details": {}, "line": None}
     if readiness is not None:
@@ -108,9 +116,18 @@ def run_setup(
     payload: dict[str, Any] = {"status": status, "config": str(path)}
     details = result.get("details") or {}
     payload.update(details)
+    if dry_run:
+        payload["dry_run"] = True
+        merged_would_write = list(payload.get("would_write") or [])
+        for entry in would_write:
+            if entry not in merged_would_write:
+                merged_would_write.append(entry)
+        payload["would_write"] = merged_would_write
 
     if ready:
         line = result.get("line") or f"configured: {path}"
+        if dry_run and not line.startswith("dry-run"):
+            line = f"dry-run: {line}"
         console.emit(as_json, payload, line)
         return console.EXIT_OK
 
@@ -119,6 +136,9 @@ def run_setup(
     if result.get("next"):
         payload.setdefault("next", result["next"])
     if not as_json and result.get("line"):
-        print(result["line"])
+        line_out = str(result["line"])
+        if dry_run and not line_out.startswith("dry-run"):
+            line_out = f"dry-run: {line_out}"
+        print(line_out)
     console.emit(as_json, payload, f"ASK: {ask}")
     return console.EXIT_NEEDS_INPUT

@@ -8,6 +8,7 @@ client never forwards that header to another host.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import socket
 import urllib.error
@@ -63,7 +64,21 @@ class _RefuseRedirect(urllib.request.HTTPRedirectHandler):
         raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
 
 
-_OPENER = urllib.request.build_opener(_RefuseRedirect)
+_DEFAULT_OPENER = urllib.request.build_opener(_RefuseRedirect)
+_OPENER = _DEFAULT_OPENER
+_DIRECT_OPENER = urllib.request.build_opener(_RefuseRedirect, urllib.request.ProxyHandler({}))
+
+
+def _is_loopback_host(hostname: str | None) -> bool:
+    if not hostname:
+        return False
+    host = hostname.strip().lower()
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def request_json(
@@ -74,6 +89,7 @@ def request_json(
     payload: Any = None,
     headers: Mapping[str, str] | None = None,
     timeout: float = 30,
+    direct: bool = False,
 ) -> Any:
     verb = method.upper().strip()
     if verb not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
@@ -100,8 +116,10 @@ def request_json(
     parts = urlsplit(url)
     target = f"{verb} {parts.path or '/'}"
 
+    use_direct = direct or _is_loopback_host(parts.hostname)
+    opener = _DIRECT_OPENER if (_OPENER is _DEFAULT_OPENER and use_direct) else _OPENER
     try:
-        with _OPENER.open(request, timeout=timeout) as response:
+        with opener.open(request, timeout=timeout) as response:
             raw_bytes = response.read()
     except urllib.error.HTTPError as error:
         try:
@@ -133,8 +151,9 @@ def get_json(
     params: Mapping[str, Any] | None = None,
     headers: Mapping[str, str] | None = None,
     timeout: float = 30,
+    direct: bool = False,
 ) -> Any:
-    return request_json("GET", url, params=params, headers=headers, timeout=timeout)
+    return request_json("GET", url, params=params, headers=headers, timeout=timeout, direct=direct)
 
 
 def post_json(
@@ -143,5 +162,6 @@ def post_json(
     *,
     headers: Mapping[str, str] | None = None,
     timeout: float = 30,
+    direct: bool = False,
 ) -> Any:
-    return request_json("POST", url, payload=payload, headers=headers, timeout=timeout)
+    return request_json("POST", url, payload=payload, headers=headers, timeout=timeout, direct=direct)

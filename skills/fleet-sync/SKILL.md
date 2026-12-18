@@ -1,0 +1,92 @@
+---
+name: fleet-sync
+order: 50
+description: "Sync OpenBot server registration, AGENTS.md (composed from shared directives and per-agent roles), and agent profile fields (title, description) with an openbot-fleet repository. Supports register, unregister, apply (Fleet -> Server), capture (Server -> Fleet), verify, and gate."
+---
+
+# Fleet sync
+
+Outcome: multiple OpenBot servers and their `<slug>@<host>` agents share one
+clean `openbot-fleet` source of truth for `AGENTS.md` (shared directives + host
+additions + role) and profile metadata (`title`, `description`).
+
+Runtime-only files (`_my_agent_notes.md`, `skills-lock.json`, avatars, models,
+routines, and credentials) stay on the live host and are never mirrored into
+`openbot-fleet`.
+
+## Runtime library
+
+The installed skill folder ships `scripts/skill.py`, `scripts/fleet_ops.py`,
+`scripts/selftest.py`, and `scripts/skillkit_bootstrap.py`, not `lib/`. At
+startup it resolves `openbot_skillkit` from `OPENBOT_SKILLKIT_PATH`, a checkout
+`lib/`, or `<Shared>/openbot-skillkit/lib/`. If missing or incompatible, it
+prints `ASK:` (or JSON when `--json` is passed) and exits `2`.
+
+Install or update only through OpenBot's local skill tools (`openbot.create_skill`
+or `openbot.revise_skill` with workspace-relative `sourcePath`
+`developer/openbot-generic-skills/skills/fleet-sync`). Never copy files into
+`.agents/skills/` or `.claude/skills/` by hand.
+
+## Commands
+
+Run from this skill folder with `python3 scripts/skill.py <command>` (on Windows
+use `python scripts/skill.py <command>`).
+
+| Command | Type | What it does |
+| --- | --- | --- |
+| `describe` | query | Print this skill signature, config contract, and commands as JSON. |
+| `setup [options] [--allow-partial-local-scripts] [--dry-run] [--shared-root PATH] [--json]` | action | Configure `fleet_repo_path`, `host`, `agents_root`, and `openbot_config`; verify Local scripts readiness; save config and manifest. |
+| `status [--shared-root PATH] [--json]` | query | Read-only check of registration state, fleet agents vs live agents, and drift summary. |
+| `gate [--force] [--dry-run] [--shared-root PATH] [--json]` | decision | Deterministic wake decision; last line `{"wakeAgent": bool, "reason": "..."}`. `--dry-run` does not update state. |
+| `register [--host SLUG] [--os OS] [--runtime RT] [--dokploy-app NAME] [--force] [--prune] [--pull] [--commit] [--dry-run] [--shared-root PATH] [--json]` | action | Register an existing live server as-is under `hosts/<host>/` in `openbot-fleet` (`--force` updates an existing registration; `--prune` removes stale agents). |
+| `unregister [--host SLUG] [--yes \| --dry-run] [--commit] [--shared-root PATH] [--json]` | action | Remove `hosts/<host>/` from `openbot-fleet` without touching the live server (dry-run by default; `--yes` applies). |
+| `apply [--agent SLUG_OR_ID] [--pull] [--dry-run] [--shared-root PATH] [--json]` | action | Unidirectional `Fleet -> Server`: render `AGENTS.md` and update changed `title`/`description` (`--dry-run` lists per-agent changes and diff). |
+| `capture [--agent SLUG_OR_ID] [--include-common] [--allow-standalone] [--commit] [--dry-run] [--shared-root PATH] [--json]` | action | Explicit `Server -> Fleet`: record live `AGENTS.md` role and `title`/`description` changes back into `openbot-fleet`. |
+| `verify [--shared-root PATH] [--json]` | query | Compare live `AGENTS.md` and `title`/`description` against `openbot-fleet`. Exit `0` clean, `3` drift or unconfigured. |
+| `uninstall [--dry-run \| --yes] [--shared-root PATH] [--json]` | action | Dry run lists this skill's data folder; `--yes` removes only `<Shared>/openbot-config/skills/fleet-sync/`. |
+| `selftest` | test | Run offline unit and fake-OpenBot end-to-end tests. |
+
+Exit codes: `0` ok/ready, `1` error/failed check, `2` setup/answer needed,
+`3` verification mismatch or drift.
+
+## Setup and config
+
+Config lives at `<Shared>/openbot-config/skills/fleet-sync/config.json` beside
+`manifest.json`. Keys:
+
+- `fleet_repo_path`: path to the local `openbot-fleet` checkout (workspace-relative
+  inside the invoking agent's workspace or explicit path; probed from `developer/openbot-fleet` when unset).
+- `fleet_repo_url`: optional remote URL of `openbot-fleet` for reference.
+- `host`: host slug in `openbot-fleet` (letters, digits, hyphens; `2..31` chars;
+  probed from hostname when unset).
+- `agents_root`: OpenBot `Agents` folder on this host (probed from `<Shared>`'s
+  parent `Agents/` folder when unset).
+- `openbot_config`: OpenBot `userData` directory holding `openbot.db` and
+  `automation/` (probed from platform defaults when unset).
+
+### Prerequisites checked during `setup`
+
+`setup` verifies that OpenBot's **Local scripts** API (`<openbot_config>/automation/`)
+is active and reachable on loopback, and checks `openbot.db` (`projection_agents`)
+to ensure every agent on the host exposes Local scripts so `apply` can update
+`title` and `description`. If the listener is unreachable or any agent has Local
+scripts disabled, `setup` prints `ASK:` and exits `2` (pass `--allow-partial-local-scripts`
+only if you intentionally want `AGENTS.md`-only sync for those agents).
+
+## Direction & safety rules
+
+- **Normal sync is strictly `Fleet -> Server` (`apply`):** `directives/common.d/*.md`
+  (or `directives/common.md`) plus optional `hosts/<host>/directives.d/*.md` (and
+  `hosts/<host>/directives.md`) plus `hosts/<host>/agents/<slug>/role.md` are
+  composed into each live agent's `AGENTS.md` (max 32,000 chars; file fallback also
+  respects `CLAUDE.md` when `AGENTS.md` is absent). Fragments with YAML frontmatter
+  `enabled: false` are skipped without renaming files. `title` and `description`
+  are updated via OpenBot's Local Scripts API (`POST /v1/agents/<id>/profile`)
+  when Local scripts is enabled on that agent.
+- **`capture` is manual and conservative:** it updates `profile.json` and
+  `role.md` for the target agent(s). It never converts an existing `composed`
+  agent to `standalone` without `--allow-standalone`, and refuses `--include-common`
+  when `directives/common.d/` or host-specific directives exist (edit the matching
+  fragment under `directives/common.d/` directly instead).
+- **`unregister` never deletes live data:** it defaults to dry-run and requires
+  `--yes` to remove `hosts/<host>/` inside `openbot-fleet`.

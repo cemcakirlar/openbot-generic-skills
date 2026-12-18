@@ -391,7 +391,25 @@ class SkillSelftest(unittest.TestCase):
         self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
         self.assertEqual(json.loads(proc.stdout)["field"], "project")
 
-        # Missing key saves config but exits 2.
+        # Missing key with --dry-run does NOT write config, then real setup saves config and exits 2.
+        cfg_file = self.shared / "openbot-config" / "skills" / "dokploy-openbot-setup" / "config.json"
+        dry_setup = self._run(
+            "setup",
+            "--project",
+            "Open Bot",
+            "--template-owner",
+            "demo-owner",
+            "--template-repository",
+            "hosts-repo",
+            "--container-work-dir",
+            CONTAINER_WORK,
+            "--dry-run",
+            "--json",
+        )
+        self.assertEqual(dry_setup.returncode, 2, dry_setup.stdout + dry_setup.stderr)
+        self.assertTrue(json.loads(dry_setup.stdout)["dry_run"])
+        self.assertFalse(cfg_file.exists())
+
         proc = self._run(
             "setup",
             "--project",
@@ -407,13 +425,19 @@ class SkillSelftest(unittest.TestCase):
         self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
         self.assertEqual(json.loads(proc.stdout)["status"], "api_key_needed")
 
-        # With vault key present, setup succeeds.
+        # With vault key present, setup --dry-run leaves config unchanged (would_write == []), then real setup succeeds.
         (self.vault / "DOKPLOY_API_KEY").write_text(TEST_KEY + "\n", encoding="utf-8")
+        dry_ready = self._run("setup", "--dry-run", "--json")
+        self.assertEqual(dry_ready.returncode, 0, dry_ready.stdout + dry_ready.stderr)
+        dry_payload = json.loads(dry_ready.stdout)
+        self.assertTrue(dry_payload["dry_run"])
+        self.assertEqual(dry_payload["would_write"], [])
+
         proc = self._run("setup", "--json")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(json.loads(proc.stdout)["status"], "ready")
 
-    def test_gate_status_verify_and_uninstall(self) -> None:
+    def test_gate_dry_run_verify_and_uninstall(self) -> None:
         proc = self._run("gate", "--json")
         self.assertEqual(proc.returncode, 0)
         self.assertTrue(json.loads(proc.stdout)["wakeAgent"])
@@ -427,9 +451,16 @@ class SkillSelftest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertTrue(json.loads(proc.stdout)["verified"])
 
-        # Gate wakes once on first ready run, then stays quiet.
+        # Gate wakes once on first ready run, then stays quiet; --dry-run does not write readiness.json.
+        gate_file = self.shared / "openbot-config" / "skills" / "dokploy-openbot-setup" / "state" / "readiness.json"
+        gate_before_first = gate_file.read_text(encoding="utf-8")
+        self.assertTrue(json.loads(self._run("gate", "--dry-run", "--json").stdout)["wakeAgent"])
+        self.assertEqual(gate_file.read_text(encoding="utf-8"), gate_before_first)
         self.assertTrue(json.loads(self._run("gate", "--json").stdout)["wakeAgent"])
         self.assertFalse(json.loads(self._run("gate", "--json").stdout)["wakeAgent"])
+        gate_before = gate_file.read_text(encoding="utf-8")
+        self.assertTrue(json.loads(self._run("gate", "--force", "--dry-run", "--json").stdout)["wakeAgent"])
+        self.assertEqual(gate_file.read_text(encoding="utf-8"), gate_before)
         self.assertTrue(json.loads(self._run("gate", "--force", "--json").stdout)["wakeAgent"])
 
         # Wrong key causes verify mismatch (exit 3).
@@ -437,8 +468,8 @@ class SkillSelftest(unittest.TestCase):
         proc = self._run("verify", "--json")
         self.assertEqual(proc.returncode, 3, proc.stdout + proc.stderr)
 
-        # Uninstall dry-run preserves, --yes deletes only this skill's folder.
-        dry = self._run("uninstall", "--json")
+        # Uninstall --dry-run preserves, --yes deletes only this skill's folder.
+        dry = self._run("uninstall", "--dry-run", "--json")
         self.assertEqual(dry.returncode, 0)
         self.assertFalse(json.loads(dry.stdout)["removed"])
         yes = self._run("uninstall", "--yes", "--json")
@@ -490,10 +521,12 @@ class SkillSelftest(unittest.TestCase):
         v = self._run("verify", "--slug", "ayse-test", "--json")
         self.assertEqual(v.returncode, 0, v.stdout + v.stderr)
 
-        # Dry-run register does not write claim.
+        # Dry-run register does not write claim or call panel.
+        calls_before = len(self.state.calls)
         dry_reg = self._run("register", "--name", "Ayşe Test", "--dry-run", "--json")
         self.assertEqual(dry_reg.returncode, 0)
         self.assertTrue(json.loads(dry_reg.stdout)["dry_run"])
+        self.assertEqual(len(self.state.calls), calls_before)
 
         # Real register via stdin claim + display rename + helper cleanup.
         reg = self._run(
@@ -524,9 +557,11 @@ class SkillSelftest(unittest.TestCase):
         self.assertEqual(len(self.state.calls), calls_before)
 
         # Rename with explicit --slug and via --compose-id.
+        calls_before = len(self.state.calls)
         dry_ren = self._run("rename", "--name", "Yeni İsim", "--slug", "ayse-test", "--dry-run", "--json")
         self.assertEqual(dry_ren.returncode, 0)
         self.assertEqual(json.loads(dry_ren.stdout)["slug"], "ayse-test")
+        self.assertEqual(len(self.state.calls), calls_before)
 
         ren = self._run("rename", "--name", "Yeni İsim", "--slug", "ayse-test", "--json")
         self.assertEqual(ren.returncode, 0, ren.stdout + ren.stderr)
@@ -537,9 +572,11 @@ class SkillSelftest(unittest.TestCase):
         self.assertEqual(self.state.current_display_name, "Tekrar İsim")
 
         # Delete dry-run then real delete with volumes.
+        calls_before = len(self.state.calls)
         dry_del = self._run("delete", "--slug", "ayse-test", "--delete-volumes", "--dry-run", "--json")
         self.assertEqual(dry_del.returncode, 0)
         self.assertIn(compose_id, self.state.composes)
+        self.assertEqual(len(self.state.calls), calls_before)
 
         deleted = self._run(
             "delete",

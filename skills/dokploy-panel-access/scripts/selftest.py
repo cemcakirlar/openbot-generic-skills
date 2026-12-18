@@ -266,6 +266,20 @@ class SkillSelftest(unittest.TestCase):
         self.assertFalse((self.skill_data / "config.json").exists())
 
     def test_setup_reports_missing_key_then_ready(self) -> None:
+        dry = self._run(
+            "setup",
+            "--url",
+            self.panel_url,
+            "--api-key-env",
+            KEY_NAME,
+            "--dry-run",
+            "--json",
+        )
+        self.assertEqual(dry.returncode, 2, dry.stdout + dry.stderr)
+        dry_data = self._json(dry)
+        self.assertTrue(dry_data["dry_run"])
+        self.assertFalse((self.skill_data / "config.json").exists())
+
         proc = self._run(
             "setup",
             "--url",
@@ -482,7 +496,7 @@ class SkillSelftest(unittest.TestCase):
         self._setup_ready()
         state_path = self.skill_data / "state" / "gate.json"
 
-        proc = self._run("gate", "--status", env_extra={KEY_NAME: TEST_KEY})
+        proc = self._run("gate", "--dry-run", env_extra={KEY_NAME: TEST_KEY})
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(self._last_json(proc), {"wakeAgent": True, "reason": "first_run"})
         self.assertFalse(state_path.exists())
@@ -492,7 +506,7 @@ class SkillSelftest(unittest.TestCase):
         self.assertTrue(state_path.is_file())
         state_before = state_path.read_text(encoding="utf-8")
 
-        proc = self._run("gate", "--status", env_extra={KEY_NAME: TEST_KEY})
+        proc = self._run("gate", "--dry-run", env_extra={KEY_NAME: TEST_KEY})
         self.assertEqual(self._last_json(proc), {"wakeAgent": False, "reason": "unchanged"})
         self.assertEqual(state_before, state_path.read_text(encoding="utf-8"))
 

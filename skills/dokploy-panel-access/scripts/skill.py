@@ -203,7 +203,7 @@ def cmd_setup(args: Any) -> int:
             f"save {cfg['api_key_env']} in the OpenBot vault or set it in this command's "
             "environment; use openbot.list_api_keys / openbot.request_api_key for the vault"
         )
-        line = f"saved: {panel_url} (key {cfg['api_key_env']} is not available yet)"
+        line = f"configured url: {panel_url} (key {cfg['api_key_env']} is not available yet)"
         return {
             "ready": False,
             "status": "api_key_needed",
@@ -226,6 +226,7 @@ def cmd_setup(args: Any) -> int:
         as_json=args.json,
         validate=_validate_field,
         readiness=readiness,
+        dry_run=bool(args.dry_run),
     )
 
 
@@ -359,7 +360,7 @@ def cmd_gate(args: Any) -> int:
             fingerprint_value=gates.fingerprint({"skill": SLUG, "config": "missing"}),
             blockers=["setup_required"],
             force=args.force,
-            read_only=args.gate_status,
+            read_only=args.dry_run,
             shared_root=args.shared_root,
         )
         return console.EXIT_OK
@@ -392,7 +393,7 @@ def cmd_gate(args: Any) -> int:
         fingerprint_value=gates.fingerprint(fp_payload),
         blockers=blockers,
         force=args.force,
-        read_only=args.gate_status,
+        read_only=args.dry_run,
         shared_root=args.shared_root,
         detail={"panel_url": cfg["panel_url"], "api_key_env": cfg["api_key_env"]},
     )
@@ -586,6 +587,7 @@ def build_parser() -> console.Parser:
     child.add_argument("--url", help="Dokploy panel address, for example https://dokploy.example.com")
     child.add_argument("--api-key-env", help="environment or vault name holding the API key")
     child.add_argument("--shared-root", help="the host's Shared folder holding openbot-config")
+    child.add_argument("--dry-run", action="store_true", help="preview setup without writing files")
     child.add_argument("--json", action="store_true")
     child.set_defaults(func=cmd_setup)
 
@@ -597,8 +599,7 @@ def build_parser() -> console.Parser:
     child = sub.add_parser("gate", help="deterministic wake decision")
     child.add_argument("--force", action="store_true", help="wake once regardless of state")
     child.add_argument(
-        "--status",
-        dest="gate_status",
+        "--dry-run",
         action="store_true",
         help="report the decision without updating state",
     )

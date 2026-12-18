@@ -137,13 +137,18 @@ class SkillSelftest(unittest.TestCase):
 
     def test_setup_writes_manifest_without_host_config(self) -> None:
         self.write_agents(VALID_AGENTS)
+        skill_dir = self.shared / "openbot-config" / "skills" / "hindsight-memory"
+        manifest = skill_dir / "manifest.json"
+        dry = self.run_cli("setup", *self.common("--dry-run", "--json"))
+        self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
+        self.assertTrue(self.json_out(dry)["dry_run"])
+        self.assertFalse(manifest.exists())
+
         proc = self.run_cli("setup", *self.common("--json"))
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         data = self.json_out(proc)
         self.assertEqual(data["status"], "enrolled")
         self.assertEqual(data["bank_id"], "agent@host")
-        skill_dir = self.shared / "openbot-config" / "skills" / "hindsight-memory"
-        manifest = skill_dir / "manifest.json"
         self.assertTrue(manifest.is_file())
         self.assertFalse((skill_dir / "config.json").exists())
         saved = json.loads(manifest.read_text(encoding="utf-8"))
@@ -181,8 +186,11 @@ class SkillSelftest(unittest.TestCase):
         proc = self.run_cli("gate", *self.common())
         self.assertEqual(json.loads(proc.stdout.strip().splitlines()[-1]), {"wakeAgent": True, "reason": "changed"})
 
-        proc = self.run_cli("gate", *self.common("--force", "--status"))
+        gate_file = self.shared / "openbot-config" / "skills" / "hindsight-memory" / "state" / "gate.json"
+        gate_before = gate_file.read_text(encoding="utf-8")
+        proc = self.run_cli("gate", *self.common("--force", "--dry-run"))
         self.assertEqual(json.loads(proc.stdout.strip().splitlines()[-1]), {"wakeAgent": True, "reason": "forced"})
+        self.assertEqual(gate_file.read_text(encoding="utf-8"), gate_before)
 
     def test_uninstall_removes_only_skill_data(self) -> None:
         self.write_agents(VALID_AGENTS)

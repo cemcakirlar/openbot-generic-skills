@@ -80,12 +80,12 @@ All commands run from this skill folder with `python3 scripts/skill.py <command>
 | Command | Type | What it does |
 | --- | --- | --- |
 | `describe` | query | Print the skill signature, commands and config contract as JSON. |
-| `setup [--url URL] [--api-key-env NAME] [--shared-root PATH] [--json]` | action | Validate the panel URL and key name, save config and manifest, and report whether the key is actually available. Exit 0 ready, 2 answer or key needed, 1 invalid input. |
-| `status [--json]` | query | Read-only readiness check: config, key resolution, and one live `project.all` request. Exit 0 ready, 2 setup or key needed, 1 auth or panel failure. |
-| `gate [--force] [--status]` | decision | Deterministic routine gate. The last line is JSON `{"wakeAgent": true|false, "reason": "..."}`. Wakes on missing config/key or changed config/key fingerprint; `--status` does not update state; `--force` wakes once. |
-| `get ENDPOINT [--param key=value ...]` | query | Call a read-only endpoint, for example `get project.all`. Prints the JSON response. |
-| `post ENDPOINT (--json JSON | --json-file PATH | --json -) [--dry-run]` | action | Call a write endpoint. `--dry-run` prints the method, URL and payload field names without sending or printing values. |
-| `verify [--json]` | query | Re-read the panel with `project.all` to confirm config and key still work after setup or a change. Exit 0 verified, 3 not verified. |
+| `setup [--url URL] [--api-key-env NAME] [--shared-root PATH] [--dry-run] [--json]` | action | Validate the panel URL and key name, save config and manifest, and report whether the key is actually available. Exit 0 ready, 2 answer or key needed, 1 invalid input. |
+| `status [--shared-root PATH] [--json]` | query | Read-only readiness check: config, key resolution, and one live `project.all` request. Exit 0 ready, 2 setup or key needed, 1 auth or panel failure. |
+| `gate [--force] [--dry-run] [--shared-root PATH]` | decision | Deterministic routine gate. The last line is JSON `{"wakeAgent": true|false, "reason": "..."}`. Wakes on missing config/key or changed config/key fingerprint; `--dry-run` does not update state; `--force` wakes once. |
+| `get ENDPOINT [--param key=value ...] [--shared-root PATH]` | query | Call a read-only endpoint, for example `get project.all`. Prints the JSON response. |
+| `post ENDPOINT (--json JSON \| --json-file PATH \| --json -) [--dry-run] [--shared-root PATH]` | action | Call a write endpoint. `--dry-run` prints the method, URL and payload field names without sending or printing values. |
+| `verify [--shared-root PATH] [--json]` | query | Re-read the panel with `project.all` to confirm config and key still work after setup or a change. Exit 0 verified, 3 not verified. |
 | `uninstall [--dry-run | --yes] [--json]` | action | Dry run by default: list only this skill's data folder. `--yes` removes only `<Shared>/openbot-config/skills/dokploy-panel-access/`. |
 | `selftest` | test | Run the offline end-to-end suite with a local fake panel and a temporary shared root. Exit 0 passed, 1 failed. |
 
@@ -161,7 +161,7 @@ compares a fingerprint of the panel URL, key name, key source, and vault file
 stat data with `<skill_root>/state/gate.json`. It wakes the agent when setup or
 the key is missing, when the fingerprint changes, on the first run, or with
 `--force`. It never calls the model and does not make a network request; the
-agent runs `status` or a capability command after waking. `--status` reports the
+agent runs `status` or a capability command after waking. `--dry-run` reports the
 decision without writing state.
 
 ## Uninstall

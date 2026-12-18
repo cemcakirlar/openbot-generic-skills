@@ -34,11 +34,17 @@ releases for now.
   - `hindsight-setup` (`1.0.0`, `order: 20`)
   - `hindsight-memory` (`1.0.0`, `order: 30`)
   - `hindsight-value-check` (`1.0.0`, `order: 40`)
+  - `fleet-sync` (`1.0.0`, `order: 50`): register/unregister hosts, apply composed
+    `AGENTS.md` (shared directives + host overrides + agent role) and profile
+    `title`/`description` from `openbot-fleet`, and capture live changes back.
 - **CI (`.github/workflows/ci.yml`)**: manual `workflow_dispatch` running
   `python bootstrap.py selftest` across `ubuntu-latest`, `windows-latest`, and
   `macos-latest`.
 
 ### Changed
+- Standardize `--dry-run` across `bootstrap.py` and all skills (`setup`, `gate`,
+  `uninstall`, `hindsight-value-check report`, and capability actions), replacing
+  `gate --status` with `gate --dry-run`.
 - Require OpenBot local skill tools (`create_skill`, `revise_skill`,
   `install_local_skill`, `uninstall_skill`) and `refresh-guide` flow instead of
   manual file copies into `.agents/skills/` or `.claude/skills/`.

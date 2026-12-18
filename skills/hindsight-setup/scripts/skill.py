@@ -338,6 +338,34 @@ def cmd_setup(args: Any) -> int:
             args, exc, url, key_status, key_name, setup=True
         )
 
+    dry_run = bool(getattr(args, "dry_run", False))
+    if dry_run:
+        saved = paths.config_path(SLUG, args.shared_root)
+        manifest = paths.manifest_path(SLUG, args.shared_root)
+        would_write: list[str] = []
+        if not saved.is_file() or existing != values:
+            would_write.append(str(saved))
+        if not manifest.is_file() or would_write:
+            would_write.append(str(manifest))
+        payload = {
+            "ok": True,
+            "dry_run": True,
+            "status": "configured",
+            "would_write": would_write,
+            "config": str(saved),
+            "hindsight_url": url,
+            "api_key": key_status,
+            "banks": banks,
+            "bank_count": len(banks),
+            "next": "follow SKILL.md and references/host-checklist.md; create only missing banks",
+        }
+        line = (
+            f"dry-run: would configure {saved}\n"
+            f"hindsight: {url} ({len(banks)} banks: {', '.join(banks) or '-'})\n"
+            "next: follow SKILL.md and references/host-checklist.md; create only missing banks"
+        )
+        return _payload(args.json, payload, console.EXIT_OK, line)
+
     saved = skill_config.save(SLUG, values, args.shared_root)
     skill_config.write_manifest(
         SLUG,
@@ -485,7 +513,7 @@ def cmd_gate(args: Any) -> int:
             fingerprint_value=gates.fingerprint({"skill": SLUG, "config": "missing"}),
             blockers=["setup_required"],
             force=args.force,
-            read_only=args.gate_status,
+            read_only=args.dry_run,
             shared_root=args.shared_root,
         )
         return console.EXIT_OK
@@ -516,7 +544,7 @@ def cmd_gate(args: Any) -> int:
         fingerprint_value=gates.fingerprint(fp_payload),
         blockers=blockers,
         force=args.force,
-        read_only=args.gate_status,
+        read_only=args.dry_run,
         shared_root=args.shared_root,
         detail={
             "hindsight_url": effective["hindsight_url"],
@@ -750,6 +778,7 @@ def cmd_create_bank(args: Any) -> int:
     if args.dry_run:
         payload = {
             "ok": True,
+            "dry_run": True,
             "status": "dry_run",
             "bank_id": bank_id,
             "name": name,
@@ -896,6 +925,7 @@ def build_parser() -> console.Parser:
         "--api-key-env",
         help="environment or vault key name for optional Hindsight API auth",
     )
+    child.add_argument("--dry-run", action="store_true", help="preview setup without writing files")
     _add_shared(child)
     child.set_defaults(func=cmd_setup)
 
@@ -906,8 +936,7 @@ def build_parser() -> console.Parser:
     child = sub.add_parser("gate", help=COMMANDS["gate"])
     child.add_argument("--force", action="store_true", help="wake once regardless of state")
     child.add_argument(
-        "--status",
-        dest="gate_status",
+        "--dry-run",
         action="store_true",
         help="report the decision without updating state",
     )

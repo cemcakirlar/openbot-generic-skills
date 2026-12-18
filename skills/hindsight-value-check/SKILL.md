@@ -44,10 +44,10 @@ error or failed check, `2` setup or answer needed, `3` verification mismatch.
 | Command | Type | What it does |
 | --- | --- | --- |
 | `describe` | query | Print the skill signature, commands, config keys and library source as JSON. |
-| `setup [--url URL] [--api-key-env NAME] [--host-record PATH] [--shared-root PATH] [--json]` | action | Probe Hindsight, save config, find the host record, create or extend the golden question file and write the manifest. |
+| `setup [--url URL] [--api-key-env NAME] [--host-record PATH] [--shared-root PATH] [--dry-run] [--json]` | action | Probe Hindsight, save config, find the host record, create or extend the golden question file and write the manifest. |
 | `status [--shared-root PATH] [--json]` | query | Read-only check of config, Hindsight health/banks and golden questions. |
-| `gate [--force] [--status] [--shared-root PATH]` | decision | Deterministic routine gate; no network call. Wakes on missing config, ambiguous key or changed config/golden file. |
-| `report [--since 7d] [--period 7d] [--skip-golden] [--json] [--golden PATH] [--state PATH] [--shared-root PATH]` | query | Run the read-only audit and print a Markdown report or JSON. |
+| `gate [--force] [--dry-run] [--shared-root PATH]` | decision | Deterministic routine gate; no network call. Wakes on missing config, ambiguous key or changed config/golden file. |
+| `report [--since 7d] [--period 7d] [--skip-golden] [--dry-run] [--json] [--golden PATH] [--state PATH] [--shared-root PATH]` | query | Run the audit and print a Markdown report or JSON (`--dry-run` skips live golden recall probes and state writes). |
 | `verify [--shared-root PATH] [--json]` | query | Re-check config, Hindsight health/banks and golden questions. Exit 0 verified, 3 not verified. |
 | `uninstall [--dry-run | --yes] [--shared-root PATH] [--json]` | action | Dry run lists only `<Shared>/openbot-config/skills/hindsight-value-check/`; `--yes` removes only that folder. It does not touch Hindsight or bank data. |
 | `selftest` | test | Run the offline end-to-end suite with a local fake Hindsight server. Exit 0 passed, 1 failed. |

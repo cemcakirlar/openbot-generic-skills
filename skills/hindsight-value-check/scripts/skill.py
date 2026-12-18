@@ -2,8 +2,8 @@
 """Single entry point for the hindsight-value-check skill.
 
 Common commands: describe, setup, status, gate, verify, uninstall, selftest.
-Capability commands: report (read-only Hindsight audit; supports --json and
---skip-golden).
+Capability commands: report (audit Hindsight memory quality and cost; supports --json,
+--skip-golden, and --dry-run).
 
 Exit codes: 0 ok or ready, 1 error or failed check, 2 setup or answer needed,
 3 verification mismatch.
@@ -75,7 +75,7 @@ COMMANDS = {
     "setup": "configure Hindsight URL and host sources, verify bank access, create golden file",
     "status": "read-only readiness check with live Hindsight health and bank list",
     "gate": "deterministic wake decision: missing config, ambiguous key or changed files",
-    "report": "run the read-only Hindsight audit: report [--since] [--period] [--skip-golden] [--json]",
+    "report": "run the Hindsight audit: report [--since] [--period] [--skip-golden] [--dry-run] [--golden PATH] [--state PATH] [--shared-root PATH] [--json]",
     "verify": "re-check config, Hindsight health and golden questions",
     "uninstall": "list then remove only this skill's managed data folder",
     "selftest": "run the offline end-to-end test suite",
@@ -270,6 +270,51 @@ def cmd_setup(args: Any) -> int:
             "next": [ask],
         }
         return _payload(args.json, payload, console.EXIT_NEEDS_INPUT, f"ASK: {ask}")
+
+    dry_run = bool(getattr(args, "dry_run", False))
+    golden_file = vc.golden_path(args.shared_root)
+    if dry_run:
+        saved = paths.config_path(SLUG, args.shared_root)
+        manifest = paths.manifest_path(SLUG, args.shared_root)
+        sources = vc.source_status(values)
+        would_write: list[str] = []
+        if not saved.is_file() or existing != values:
+            would_write.append(str(saved))
+        if not manifest.is_file() or would_write:
+            would_write.append(str(manifest))
+        existing_questions = 0
+        golden_needs_write = not golden_file.is_file()
+        if golden_file.is_file():
+            try:
+                loaded_golden = vc.load_golden(golden_file)
+                existing_questions = vc.golden_question_count(loaded_golden)
+                if any(b not in loaded_golden.get("banks", {}) for b in banks):
+                    golden_needs_write = True
+            except vc.ConfigProblem:
+                existing_questions = 0
+        if golden_needs_write:
+            would_write.append(str(golden_file))
+        payload = {
+            "ok": True,
+            "dry_run": True,
+            "status": "configured",
+            "would_write": would_write,
+            "config": str(saved),
+            "hindsight_url": url,
+            "api_key": key_status,
+            "host_record": values.get("host_record") or "",
+            "banks": banks,
+            "golden_questions": str(golden_file),
+            "golden_question_count": existing_questions,
+            "local_sources": sources,
+            "next": "re-run setup without --dry-run to save config and seed golden questions",
+        }
+        line = (
+            f"dry-run: would configure {saved}\n"
+            f"hindsight: {url} ({len(banks)} banks: {', '.join(banks) or '-'})\n"
+            f"golden: {golden_file} (would create/update for {len(banks)} banks)"
+        )
+        return _payload(args.json, payload, console.EXIT_OK, line)
 
     saved = skill_config.save(SLUG, values, args.shared_root)
     vc.write_manifest(args.shared_root)
@@ -509,7 +554,7 @@ def cmd_gate(args: Any) -> int:
             fingerprint_value=gates.fingerprint({"skill": SLUG, "config": "missing"}),
             blockers=["setup_required"],
             force=args.force,
-            read_only=args.gate_status,
+            read_only=args.dry_run,
             shared_root=args.shared_root,
         )
         return console.EXIT_OK
@@ -543,7 +588,7 @@ def cmd_gate(args: Any) -> int:
         fingerprint_value=gates.fingerprint(fp_payload),
         blockers=blockers,
         force=args.force,
-        read_only=args.gate_status,
+        read_only=args.dry_run,
         shared_root=args.shared_root,
         detail={
             "hindsight_url": effective["hindsight_url"],
@@ -553,21 +598,31 @@ def cmd_gate(args: Any) -> int:
     return console.EXIT_OK
 
 
+def _report_error(args: Any, status: str, message: str, code: int) -> int:
+    if getattr(args, "json", False):
+        console.print_json({"ok": False, "status": status, "error": message})
+    else:
+        print(f"hindsight-value-check: {message}", file=sys.stderr)
+    return code
+
+
 def cmd_report(args: Any) -> int:
     try:
         cfg = vc.load_config(args.shared_root)
     except paths.PathError as exc:
-        print(
-            f"hindsight-value-check: {exc}. Run: python3 scripts/skill.py setup --shared-root <Shared path>",
-            file=sys.stderr,
+        return _report_error(
+            args,
+            "shared_root_needed",
+            f"{exc}. Run: python3 scripts/skill.py setup --shared-root <Shared path>",
+            console.EXIT_NEEDS_INPUT,
         )
-        return console.EXIT_NEEDS_INPUT
     except vc.ConfigProblem as exc:
-        print(
-            f"hindsight-value-check: {exc}. Run: python3 scripts/skill.py setup",
-            file=sys.stderr,
+        return _report_error(
+            args,
+            "setup_required",
+            f"{exc}. Run: python3 scripts/skill.py setup",
+            console.EXIT_NEEDS_INPUT,
         )
-        return console.EXIT_NEEDS_INPUT
 
     effective = vc.effective_values(cfg)
     golden_path = (
@@ -577,29 +632,27 @@ def cmd_report(args: Any) -> int:
         pathlib.Path(args.state) if args.state else vc.state_path(args.shared_root)
     )
     if not args.skip_golden and not golden_path.is_file():
-        print(
-            "hindsight-value-check: golden questions are missing at "
+        return _report_error(
+            args,
+            "golden_missing",
+            "golden questions are missing at "
             f"{golden_path}. Run: python3 scripts/skill.py setup, then create the "
             "initial golden questions (see SKILL.md, First run), or use --skip-golden "
             "for a cost-only snapshot.",
-            file=sys.stderr,
+            console.EXIT_NEEDS_INPUT,
         )
-        return console.EXIT_NEEDS_INPUT
 
     try:
         since = audit.parse_since(args.since)
     except ValueError as exc:
-        print(f"hindsight-value-check: invalid --since value: {exc}", file=sys.stderr)
-        return console.EXIT_ERROR
+        return _report_error(args, "invalid_value", f"invalid --since value: {exc}", console.EXIT_ERROR)
 
     try:
         api, _key_status = vc.api_from_config(effective)
     except env.KeyMissing as exc:
-        print(f"hindsight-value-check: {exc}", file=sys.stderr)
-        return console.EXIT_NEEDS_INPUT
+        return _report_error(args, "api_key_needed", str(exc), console.EXIT_NEEDS_INPUT)
     except ValueError as exc:
-        print(f"hindsight-value-check: {exc}", file=sys.stderr)
-        return console.EXIT_ERROR
+        return _report_error(args, "invalid_value", str(exc), console.EXIT_ERROR)
 
     try:
         report = audit.collect(
@@ -611,49 +664,58 @@ def cmd_report(args: Any) -> int:
             args.period,
             probe_entries=audit.load_probe_entries(state_path),
         )
+        if getattr(args, "dry_run", False):
+            report["dry_run"] = True
         if not args.skip_golden:
             try:
                 golden = vc.load_golden(golden_path)
             except vc.ConfigProblem as exc:
-                print(f"hindsight-value-check: {exc}", file=sys.stderr)
-                return console.EXIT_ERROR
+                return _report_error(args, "invalid_golden", str(exc), console.EXIT_ERROR)
             if vc.golden_question_count(golden) == 0:
-                print(
-                    "hindsight-value-check: golden questions file has no questions yet at "
-                    f"{golden_path}. Draft the initial golden questions (see SKILL.md, "
-                    "First run), or use --skip-golden for a cost-only snapshot.",
-                    file=sys.stderr,
+                return _report_error(
+                    args,
+                    "golden_empty",
+                    f"golden questions file has no questions yet at {golden_path}. "
+                    "Draft the initial golden questions (see SKILL.md, First run), "
+                    "or use --skip-golden for a cost-only snapshot.",
+                    console.EXIT_NEEDS_INPUT,
                 )
-                return console.EXIT_NEEDS_INPUT
             names, sessions = audit.agent_names_and_sessions(effective["openbot_db"])
             bank_ids = list(golden["banks"].keys())
-            calls_before = audit.recall_call_counts(api, bank_ids)
-            golden_result = audit.evaluate_golden(api, golden)
-            calls_after = audit.recall_call_counts(api, bank_ids)
-            report["quality"] = {
-                "golden_file": str(golden_path),
-                "golden": golden_result,
-                "runtime_audit": audit.audit_runtime_recalls(
-                    since,
-                    names,
-                    sessions,
-                    golden,
-                    effective["opencode_db"],
-                    effective["grok_sessions"],
-                ),
-            }
-            probe_entry = {
-                "time": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
-                "by_bank": {
-                    bank_id: max(0, calls_after.get(bank_id, 0) - calls_before.get(bank_id, 0))
-                    for bank_id in bank_ids
-                },
-            }
-            audit.record_probe_entry(probe_entry, state_path)
-            report["golden_probes_this_run"] = sum(probe_entry["by_bank"].values())
+            if getattr(args, "dry_run", False):
+                report["planned_golden_probes"] = {
+                    "golden_file": str(golden_path),
+                    "state_file": str(state_path),
+                    "banks": bank_ids,
+                    "question_count": vc.golden_question_count(golden),
+                }
+            else:
+                calls_before = audit.recall_call_counts(api, bank_ids)
+                golden_result = audit.evaluate_golden(api, golden)
+                calls_after = audit.recall_call_counts(api, bank_ids)
+                report["quality"] = {
+                    "golden_file": str(golden_path),
+                    "golden": golden_result,
+                    "runtime_audit": audit.audit_runtime_recalls(
+                        since,
+                        names,
+                        sessions,
+                        golden,
+                        effective["opencode_db"],
+                        effective["grok_sessions"],
+                    ),
+                }
+                probe_entry = {
+                    "time": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+                    "by_bank": {
+                        bank_id: max(0, calls_after.get(bank_id, 0) - calls_before.get(bank_id, 0))
+                        for bank_id in bank_ids
+                    },
+                }
+                audit.record_probe_entry(probe_entry, state_path)
+                report["golden_probes_this_run"] = sum(probe_entry["by_bank"].values())
     except Exception as exc:
-        print(f"hindsight-value-check: {exc}", file=sys.stderr)
-        return console.EXIT_ERROR
+        return _report_error(args, "error", str(exc), console.EXIT_ERROR)
 
     if args.json:
         print(json.dumps(report, indent=2, ensure_ascii=False))
@@ -722,6 +784,7 @@ def build_parser() -> console.Parser:
         help="environment or vault key name for optional Hindsight API auth",
     )
     child.add_argument("--host-record", help="path to this host's host.json record")
+    child.add_argument("--dry-run", action="store_true", help="preview setup without writing files")
     _add_shared(child)
     child.set_defaults(func=cmd_setup)
 
@@ -732,8 +795,7 @@ def build_parser() -> console.Parser:
     child = sub.add_parser("gate", help=COMMANDS["gate"])
     child.add_argument("--force", action="store_true", help="wake once regardless of state")
     child.add_argument(
-        "--status",
-        dest="gate_status",
+        "--dry-run",
         action="store_true",
         help="report the decision without updating state",
     )
@@ -746,6 +808,7 @@ def build_parser() -> console.Parser:
     child.add_argument("--golden", default=None, help="path to a golden question set JSON")
     child.add_argument("--state", default=None, help="path to the golden-probe accounting state file")
     child.add_argument("--skip-golden", action="store_true", help="skip golden recall probes and runtime recall audit")
+    child.add_argument("--dry-run", action="store_true", help="collect usage stats and preview golden probe plan without firing recalls or writing state")
     child.add_argument("--json", action="store_true", help="print JSON instead of markdown")
     child.add_argument("--shared-root", help="the host's Shared folder holding openbot-config")
     child.set_defaults(func=cmd_report)

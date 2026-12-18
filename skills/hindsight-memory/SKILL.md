@@ -57,10 +57,10 @@ or installed skill path.
 | Command | Type | What it does |
 | --- | --- | --- |
 | `describe` | query | Print the skill signature, MCP tool names and library source as JSON. |
-| `setup [--workspace PATH] [--shared-root PATH] [--json]` | action | Verify the `AGENTS.md` bank section and register this skill's manifest. Exit 0 enrolled, 2 enrollment needed, 1 invalid. |
-| `status [--workspace PATH] [--json]` | query | Read-only check of the bank assignment in `AGENTS.md`. |
-| `gate [--force] [--status]` | decision | Deterministic routine gate. Wakes when workspace or bank assignment is missing or changed, or with `--force`; `--status` does not write state. |
-| `verify [--workspace PATH] [--json]` | query | Re-read `AGENTS.md` and confirm exactly one valid bank assignment. Exit 0 verified, 3 not verified. |
+| `setup [--workspace PATH] [--shared-root PATH] [--dry-run] [--json]` | action | Verify the `AGENTS.md` bank section and register this skill's manifest. Exit 0 enrolled, 2 enrollment needed, 1 invalid. |
+| `status [--workspace PATH] [--shared-root PATH] [--json]` | query | Read-only check of the bank assignment in `AGENTS.md`. |
+| `gate [--force] [--dry-run] [--workspace PATH] [--shared-root PATH]` | decision | Deterministic routine gate. Wakes when workspace or bank assignment is missing or changed, or with `--force`; `--dry-run` does not write state. |
+| `verify [--workspace PATH] [--shared-root PATH] [--json]` | query | Re-read `AGENTS.md` and confirm exactly one valid bank assignment. Exit 0 verified, 3 not verified. |
 | `uninstall [--dry-run | --yes] [--shared-root PATH] [--json]` | action | Dry run lists only `<Shared>/openbot-config/skills/hindsight-memory/`; `--yes` removes only that folder. |
 | `selftest` | test | Run the offline test suite. Exit 0 passed, 1 failed. |
 

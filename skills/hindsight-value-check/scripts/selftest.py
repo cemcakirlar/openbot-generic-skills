@@ -454,6 +454,11 @@ class SkillSelftest(unittest.TestCase):
         self.assertEqual(self.json_out(proc)["status"], "not_verified")
 
     def test_report_skip_golden_and_full_golden(self) -> None:
+        dry_setup = self.run_cli("setup", "--url", self.base, "--shared-root", str(self.shared), "--dry-run", "--json")
+        self.assertEqual(dry_setup.returncode, 0, dry_setup.stdout + dry_setup.stderr)
+        self.assertTrue(self.json_out(dry_setup)["dry_run"])
+        self.assertFalse((self.shared / "openbot-config" / "skills" / "hindsight-value-check" / "config.json").exists())
+
         self.assertEqual(
             self.run_cli("setup", "--url", self.base, "--shared-root", str(self.shared)).returncode,
             0,
@@ -471,6 +476,21 @@ class SkillSelftest(unittest.TestCase):
 
         self.write_golden()
         self.write_config(hindsight_url=self.base)
+        recalls_before = len(self.state.recalls)
+        dry_report_json = self.run_cli("report", "--dry-run", "--shared-root", str(self.shared), "--json")
+        self.assertEqual(dry_report_json.returncode, 0, dry_report_json.stdout + dry_report_json.stderr)
+        dry_rep = self.json_out(dry_report_json)
+        self.assertTrue(dry_rep["dry_run"])
+        self.assertIn("planned_golden_probes", dry_rep)
+        self.assertEqual(len(self.state.recalls), recalls_before)
+        self.assertFalse((self.shared / "openbot-config" / "skills" / "hindsight-value-check" / "state" / "golden-probes.json").exists())
+
+        dry_report_md = self.run_cli("report", "--dry-run", "--shared-root", str(self.shared))
+        self.assertEqual(dry_report_md.returncode, 0, dry_report_md.stdout + dry_report_md.stderr)
+        self.assertIn("**Dry run:**", dry_report_md.stdout)
+        self.assertIn("Planned golden probes:", dry_report_md.stdout)
+        self.assertEqual(len(self.state.recalls), recalls_before)
+
         proc = self.run_cli("report", "--shared-root", str(self.shared), "--json")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         report = self.json_out(proc)
@@ -529,7 +549,9 @@ class SkillSelftest(unittest.TestCase):
         self.assertTrue(bad.is_file())
         proc = self.run_cli("report", "--shared-root", str(self.shared), "--json")
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertIn("golden", proc.stderr.lower())
+        err_payload = self.json_out(proc)
+        self.assertFalse(err_payload["ok"])
+        self.assertEqual(err_payload["status"], "invalid_golden")
 
     def test_gate_and_uninstall(self) -> None:
         proc = self.run_cli("gate", "--shared-root", str(self.shared))
@@ -540,8 +562,13 @@ class SkillSelftest(unittest.TestCase):
             self.run_cli("setup", "--url", self.base, "--shared-root", str(self.shared)).returncode,
             0,
         )
+        proc = self.run_cli("gate", "--dry-run", "--shared-root", str(self.shared))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(json.loads(proc.stdout.strip().splitlines()[-1]), {"wakeAgent": True, "reason": "changed"})
         proc = self.run_cli("gate", "--shared-root", str(self.shared))
         self.assertEqual(json.loads(proc.stdout.strip().splitlines()[-1]), {"wakeAgent": True, "reason": "changed"})
+        proc = self.run_cli("gate", "--dry-run", "--shared-root", str(self.shared))
+        self.assertEqual(json.loads(proc.stdout.strip().splitlines()[-1]), {"wakeAgent": False, "reason": "unchanged"})
         proc = self.run_cli("gate", "--shared-root", str(self.shared))
         self.assertEqual(json.loads(proc.stdout.strip().splitlines()[-1]), {"wakeAgent": False, "reason": "unchanged"})
 

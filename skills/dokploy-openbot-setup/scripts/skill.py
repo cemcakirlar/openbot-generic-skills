@@ -88,10 +88,10 @@ COMMANDS = {
     "setup": "configure panel, project, template repository, and container work dir",
     "status": "read-only readiness check against the Dokploy panel (and optional host)",
     "gate": "deterministic wake decision: missing config/key or changed fingerprint",
-    "create": "create and deploy a host compose app (--compose-path required; --dry-run)",
+    "create": "create and deploy a host compose app (--name and --compose-path required; --dry-run)",
     "register": "register a deployed host with a one-time claim from stdin (--dry-run)",
     "host-status": "run openbot status inside a deployed host container",
-    "rename": "change the host display name via openbot name (--dry-run)",
+    "rename": "change the host display name (--name and --slug|--compose-id required; --dry-run)",
     "delete": "delete the host compose app and optionally its volumes (--dry-run)",
     "verify": "re-read panel connectivity and optional target host status",
     "uninstall": "list then remove only this skill's managed data folder",
@@ -509,13 +509,21 @@ def cmd_setup(args: Any) -> int:
     if not env.is_valid_env_name(values["api_key_env"]):
         return _emit_error(args.json, "invalid_value", f"not a valid key name: {values['api_key_env']!r}")
 
-    saved = skill_config.save(SLUG, values, shared_root=shared_root)
-    manifest = skill_config.write_manifest(SLUG, shared_root=shared_root)
+    dry_run = bool(getattr(args, "dry_run", False))
+    cfg_target = paths.config_path(SLUG, shared_root=shared_root)
+    manifest_target = paths.manifest_path(SLUG, shared_root=shared_root)
+    would_write: list[str] = []
+    if existing != values or not cfg_target.is_file():
+        would_write.append(str(cfg_target))
+    if not manifest_target.is_file() or would_write:
+        would_write.append(str(manifest_target))
+    saved = cfg_target if dry_run else skill_config.save(SLUG, values, shared_root=shared_root)
+    manifest = manifest_target if dry_run else skill_config.write_manifest(SLUG, shared_root=shared_root)
     key_status = env.api_key_status(values["api_key_env"])
 
     if not key_status.get("present"):
         ask_text = (
-            f"config saved at {saved}, but {values['api_key_env']} is {key_status.get('source')}; "
+            f"{'would save' if dry_run else 'config saved at'} {saved}, but {values['api_key_env']} is {key_status.get('source')}; "
             "provide it via openbot.request_api_key or command environment"
         )
         return _ask(
@@ -523,6 +531,7 @@ def cmd_setup(args: Any) -> int:
             "api_key_needed",
             ask_text,
             {
+                **({"dry_run": True, "would_write": would_write} if dry_run else {}),
                 "config": str(saved),
                 "manifest": str(manifest),
                 "api_key": {k: v for k, v in key_status.items() if k != "path"},
@@ -531,6 +540,7 @@ def cmd_setup(args: Any) -> int:
 
     payload = {
         "ok": True,
+        **({"dry_run": True, "would_write": would_write} if dry_run else {}),
         "status": "ready",
         "config": str(saved),
         "manifest": str(manifest),
@@ -540,7 +550,7 @@ def cmd_setup(args: Any) -> int:
         "api_key": {"name": values["api_key_env"], "source": key_status["source"], "present": True},
     }
     line = (
-        f"ready: {values['panel_url']} project={values['project']} "
+        f"{'dry-run ' if dry_run else ''}ready: {values['panel_url']} project={values['project']} "
         f"template={payload['template']} key={values['api_key_env']} ({key_status['source']})"
     )
     console.emit(args.json, payload, line)
@@ -682,7 +692,7 @@ def cmd_gate(args: Any) -> int:
         fingerprint_value=gates.fingerprint(fp_data),
         blockers=blockers,
         force=bool(getattr(args, "force", False)),
-        read_only=bool(getattr(args, "gate_status", False)),
+        read_only=bool(getattr(args, "dry_run", False)),
         shared_root=shared_root,
     )
     return console.EXIT_OK
@@ -1130,7 +1140,7 @@ def cmd_uninstall(args: Any) -> int:
     return uninstall_mod.uninstall(
         SLUG,
         shared_root=getattr(args, "shared_root", None),
-        yes=bool(getattr(args, "yes", False)),
+        yes=bool(getattr(args, "yes", False) and not getattr(args, "dry_run", False)),
         as_json=bool(getattr(args, "json", False)),
     )
 
@@ -1165,6 +1175,7 @@ def build_parser() -> console.Parser:
     p.add_argument("--template-repository", help="GitHub repository holding compose templates")
     p.add_argument("--branch", help="template repository branch (default main)")
     p.add_argument("--compose-type", help="Dokploy composeType (default docker-compose)")
+    p.add_argument("--dry-run", action="store_true", help="preview setup without writing files")
     p.set_defaults(func=cmd_setup)
 
     for cmd_name in ("status", "verify"):
@@ -1180,7 +1191,7 @@ def build_parser() -> console.Parser:
     p.add_argument("--shared-root", help="the host's Shared folder holding openbot-config")
     p.add_argument("--json", action="store_true")
     p.add_argument("--force", action="store_true")
-    p.add_argument("--status", dest="gate_status", action="store_true")
+    p.add_argument("--dry-run", action="store_true", help="report the decision without updating state")
     p.set_defaults(func=cmd_gate)
 
     p = sub.add_parser("create", help=COMMANDS["create"])
@@ -1251,7 +1262,9 @@ def build_parser() -> console.Parser:
     p = sub.add_parser("uninstall", help=COMMANDS["uninstall"])
     p.add_argument("--shared-root", help="the host's Shared folder holding openbot-config")
     p.add_argument("--json", action="store_true")
-    p.add_argument("--yes", action="store_true")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--yes", action="store_true")
+    mode.add_argument("--dry-run", action="store_true", help="list files only (default)")
     p.set_defaults(func=cmd_uninstall)
 
     p = sub.add_parser("selftest", help=COMMANDS["selftest"])

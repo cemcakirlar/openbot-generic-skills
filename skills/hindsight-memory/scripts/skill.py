@@ -314,17 +314,30 @@ def cmd_setup(args: Any) -> int:
     if not payload["ok"] and payload["status"] in ("workspace_needed", "agents_file_missing", "agents_file_unreadable"):
         line = f"ASK: {payload.get('ask')}"
         return _payload(args.json, payload, console.EXIT_NEEDS_INPUT, line)
-    manifest = skill_config.write_manifest(
-        SLUG,
-        owned=("state", "temp"),
-        routine_patterns=(SLUG,),
-        shared_root=args.shared_root,
-    )
-    payload["manifest"] = str(manifest)
-    payload["configured"] = True
+    dry_run = bool(getattr(args, "dry_run", False))
+    manifest_path = paths.manifest_path(SLUG, args.shared_root)
     if payload["ok"]:
-        line = f"enrolled: {payload['bank_id']} at {payload['agents_file']}"
+        if dry_run:
+            payload["dry_run"] = True
+            payload["would_write"] = [] if manifest_path.is_file() else [str(manifest_path)]
+            payload["manifest"] = str(manifest_path)
+            payload["configured"] = True
+            line = f"dry-run: would enroll: {payload['bank_id']} at {payload['agents_file']}"
+        else:
+            manifest = skill_config.write_manifest(
+                SLUG,
+                owned=("state", "temp"),
+                routine_patterns=(SLUG,),
+                shared_root=args.shared_root,
+            )
+            payload["manifest"] = str(manifest)
+            payload["configured"] = True
+            line = f"enrolled: {payload['bank_id']} at {payload['agents_file']}"
         return _payload(args.json, payload, console.EXIT_OK, line)
+    if dry_run:
+        payload["dry_run"] = True
+        payload["would_write"] = []
+    payload["configured"] = False
     code = console.EXIT_NEEDS_INPUT if payload["status"] == "enrollment_required" else console.EXIT_ERROR
     if payload.get("ask"):
         line = f"ASK: {payload['ask']}"
@@ -400,7 +413,7 @@ def cmd_gate(args: Any) -> int:
         fingerprint_value=gates.fingerprint(fingerprint_payload),
         blockers=blockers,
         force=args.force,
-        read_only=args.gate_status,
+        read_only=args.dry_run,
         shared_root=args.shared_root,
         detail={
             "workspace": payload.get("workspace"),
@@ -449,6 +462,7 @@ def build_parser() -> console.Parser:
 
     child = sub.add_parser("setup", help=COMMANDS["setup"])
     _add_common(child)
+    child.add_argument("--dry-run", action="store_true", help="preview setup without writing files")
     child.set_defaults(func=cmd_setup)
 
     child = sub.add_parser("status", help=COMMANDS["status"])
@@ -459,8 +473,7 @@ def build_parser() -> console.Parser:
     _add_common(child, json_flag=False)
     child.add_argument("--force", action="store_true", help="wake once regardless of state")
     child.add_argument(
-        "--status",
-        dest="gate_status",
+        "--dry-run",
         action="store_true",
         help="report the decision without updating state",
     )

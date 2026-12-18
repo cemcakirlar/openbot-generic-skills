@@ -11,6 +11,16 @@ def render(report: dict) -> str:
     lines = []
     lines.append("# Hindsight value report")
     lines.append("")
+    if report.get("dry_run"):
+        lines.append("**Dry run:** live golden recall probes and state writes were skipped.")
+        planned = report.get("planned_golden_probes") or {}
+        if planned:
+            lines.append(
+                f"Planned golden probes: {planned.get('question_count', 0)} question(s) "
+                f"across {len(planned.get('banks') or [])} bank(s) "
+                f"(`{Path(str(planned.get('golden_file') or '')).name}`)."
+            )
+        lines.append("")
     lines.append(f"Generated: {report['generated_at']} · token window: {report['period']} · runtime calls since: {report['since']}")
     lines.append("")
     lines.append("This report measures adoption, memory stock, token cost, and golden-question recall quality with a curated stale-claim audit. It does not prove outcome benefit: whether an agent used a memory to make a better decision still needs a baseline.")

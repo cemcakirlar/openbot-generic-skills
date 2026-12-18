@@ -15,7 +15,7 @@ Run from a clone of openbot-generic-skills:
     python3 bootstrap.py refresh-guide <slug> --json
     python3 bootstrap.py verify
     python3 bootstrap.py doctor
-    python3 bootstrap.py gate [--status] [--force]
+    python3 bootstrap.py gate [--dry-run] [--force]
     python3 bootstrap.py uninstall [--dry-run | --yes]
     python3 bootstrap.py selftest
 """
@@ -26,6 +26,7 @@ import hashlib
 import json
 import os
 import pathlib
+import shlex
 import subprocess
 import sys
 import urllib.parse
@@ -383,26 +384,33 @@ def _repo_info(
 
 def _validate_repo_config(key: str, value: Any) -> str | None:
     if key == "repo_url":
-        if not isinstance(value, str) or not value.strip() or any(
-            ch.isspace() for ch in value.strip()
-        ):
+        if not isinstance(value, str):
             return "repo_url must be a single non-empty URL string"
+        text = value.strip()
+        if not text or any(ch.isspace() for ch in text):
+            return "repo_url must be a single non-empty URL string"
+        if text.startswith("-"):
+            return "repo_url must not start with '-'"
+        if any(ch in text for ch in ("\n", "\r", ";", "&", "|", "`", "$")):
+            return "repo_url contains unsafe shell characters"
+        if text.startswith("git@"):
+            if not re.fullmatch(r"git@[A-Za-z0-9._-]+:[A-Za-z0-9._/@-]+", text):
+                return "repo_url has invalid SSH remote syntax"
+            return None
         try:
-            parsed = urllib.parse.urlsplit(value.strip())
+            parsed = urllib.parse.urlsplit(text)
         except ValueError:
-            parsed = None
-        if parsed is not None and parsed.scheme in ("http", "https") and (
-            parsed.username is not None or parsed.password is not None
-        ):
+            return "repo_url is not a valid URL"
+        if parsed.scheme.lower() not in ("https", "http", "ssh", "git") or not parsed.netloc:
+            return "unsupported repo_url scheme"
+        if parsed.username is not None or parsed.password is not None:
             return "repo_url must not contain credentials"
     elif key == "repo_path":
-        if (
-            not isinstance(value, str)
-            or not value.strip()
-            or "\n" in value
-            or "\r" in value
-        ):
-            return "repo_path must be a single non-empty path string"
+        if not isinstance(value, str):
+            return "repo_path must be a single safe path string"
+        text = value.strip()
+        if not text or text.startswith("-") or any(ch in text for ch in ("\n", "\r", ";", "&", "|", "`", "$")):
+            return "repo_path must be a single safe path string"
     return None
 
 
@@ -412,7 +420,7 @@ def _repo_refresh_steps(repo_info: dict[str, str]) -> list[str]:
     if repo_url:
         clone_step = (
             "From your agent workspace, if the checkout is missing run: "
-            f"git clone {repo_url} {repo_path}"
+            f"git clone -- {shlex.quote(repo_url)} {shlex.quote(repo_path)}"
         )
     else:
         clone_step = (
@@ -791,24 +799,56 @@ def cmd_setup(args: Any) -> int:
         paths.shared_root(args.shared_root)
     except paths.PathError as exc:
         return _shared_root_ask(args, "setup", exc)
-    try:
-        install_result = install_mod.install(shared_root=args.shared_root)
-    except (install_mod.InstallError, OSError) as exc:
-        return _error(args, str(exc))
-    skillkit = _skillkit_summary(install_result)
-    catalog = build_catalog(REPO_ROOT)
-    detected = _detected_repo_config(REPO_ROOT)
     provided: dict[str, Any] = {}
     if getattr(args, "repo_url", None) is not None:
         provided["repo_url"] = args.repo_url.strip()
     if getattr(args, "repo_path", None) is not None:
         provided["repo_path"] = args.repo_path.strip()
+    for key, value in provided.items():
+        if value:
+            error = _validate_repo_config(key, value)
+            if error:
+                console.emit(
+                    args.json,
+                    {"status": "invalid_value", "field": key, "error": error},
+                    f"invalid {key}: {error}",
+                )
+                return console.EXIT_ERROR
+    dry_run = bool(getattr(args, "dry_run", False))
+    try:
+        install_result = (
+            install_mod.status(shared_root=args.shared_root)
+            if dry_run
+            else install_mod.install(shared_root=args.shared_root)
+        )
+    except (install_mod.InstallError, OSError) as exc:
+        return _error(args, str(exc))
+    skillkit = _skillkit_summary(install_result)
+    catalog = build_catalog(REPO_ROOT)
+    detected = _detected_repo_config(REPO_ROOT)
 
     def readiness(_cfg: dict[str, Any]) -> dict[str, Any]:
         repo_state = _repo_state(args.shared_root)
         repo_config = _repo_info(args.shared_root)
+        needs_install = not install_result.get("ok") or not install_result.get("up_to_date")
+        needs_config = not repo_state.get("configured")
+        skillkit_dir = paths.shared_root(args.shared_root) / install_mod.ROOT_NAME
+        extra_writes: list[str] = []
+        if dry_run and needs_install:
+            extra_writes = [
+                str(skillkit_dir / "lib" / "openbot_skillkit"),
+                str(skillkit_dir / "install.json"),
+            ]
+        if dry_run and needs_install:
+            status_label = (
+                "would_install" if install_result.get("status") == "not_installed" else "would_update"
+            )
+        elif dry_run and needs_config:
+            status_label = "would_configure"
+        else:
+            status_label = "ready"
         details = _report_payload(
-            status="ready",
+            status=status_label,
             ready=True,
             skillkit=skillkit,
             repo_state=repo_state,
@@ -816,8 +856,14 @@ def cmd_setup(args: Any) -> int:
             skills=catalog,
             next_value=NEXT_REPORT,
         )
+        if extra_writes:
+            details["would_write"] = extra_writes
         line = "\n".join(_report_lines(details))
-        return {"ready": True, "status": "ready", "details": details, "line": line}
+        if dry_run and needs_install:
+            line = (
+                f"dry-run: {status_label} openbot_skillkit into {skillkit_dir}\n" + line
+            )
+        return {"ready": True, "status": status_label, "details": details, "line": line}
 
     return setup_mod.run_setup(
         SLUG,
@@ -828,6 +874,7 @@ def cmd_setup(args: Any) -> int:
         as_json=args.json,
         validate=_validate_repo_config,
         readiness=readiness,
+        dry_run=dry_run,
     )
 
 
@@ -1365,7 +1412,7 @@ def cmd_gate(args: Any) -> int:
         fingerprint_value=gates.fingerprint(fp_payload),
         blockers=blockers,
         force=args.force,
-        read_only=args.gate_status,
+        read_only=args.dry_run,
         shared_root=args.shared_root,
         detail={
             "skillkit_version": status_result.get("version"),
@@ -1497,6 +1544,11 @@ def build_parser() -> console.Parser:
         "--repo-path",
         help="host config repo_path (defaults to the workspace-relative checkout path)",
     )
+    child.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="preview what setup would write without modifying host files",
+    )
     child.set_defaults(func=cmd_setup)
 
     child = sub.add_parser("status", help=COMMANDS["status"])
@@ -1506,8 +1558,7 @@ def build_parser() -> console.Parser:
     child = sub.add_parser("gate", help=COMMANDS["gate"])
     child.add_argument("--force", action="store_true", help="wake once regardless of state")
     child.add_argument(
-        "--status",
-        dest="gate_status",
+        "--dry-run",
         action="store_true",
         help="report the decision without updating state",
     )

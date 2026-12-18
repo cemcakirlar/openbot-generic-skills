@@ -176,13 +176,13 @@ ready, `1` error, `2` setup or answer needed, `3` verification mismatch.
 | Command | Type | What it does |
 | --- | --- | --- |
 | `describe` | query | Print the skill signature, commands and expected MCP tool names as JSON. |
-| `setup [--url URL] [--api-key-env NAME] [--shared-root PATH] [--json]` | action | Probe the candidate URL and save `hindsight_url` and `api_key_env` only when health and bank list answer. Asks for a reachable URL when the probe fails. |
+| `setup [--url URL] [--api-key-env NAME] [--shared-root PATH] [--dry-run] [--json]` | action | Probe the candidate URL and save `hindsight_url` and `api_key_env` only when health and bank list answer. Asks for a reachable URL when the probe fails. |
 | `status [--shared-root PATH] [--json]` | query | Read-only health and bank list check against the configured endpoint. |
-| `gate [--force] [--status] [--shared-root PATH]` | decision | Deterministic routine gate; no network call. Wakes on missing config or changed config. |
-| `probe [--url URL] [--api-key-env NAME] [--json]` | query | Test a Hindsight base URL: `/health` and bank list. Exit 0 healthy, 2 API key/auth needed, 1 unreachable. |
-| `banks [--json]` | query | List existing Hindsight banks without changing them. |
-| `create-bank BANK_ID [--name NAME] [--dry-run] [--json]` | action | Create one missing bank; an existing bank is left unchanged. `--dry-run` prints the plan. |
-| `import-template BANK_ID [--file PATH] [--dry-run] [--json]` | action | Preview or apply the bundled teammate template to an existing bank. Run with `--dry-run` first. |
+| `gate [--force] [--dry-run] [--shared-root PATH]` | decision | Deterministic routine gate; no network call. Wakes on missing config or changed config. |
+| `probe [--url URL] [--api-key-env NAME] [--shared-root PATH] [--json]` | query | Test a Hindsight base URL: `/health` and bank list. Exit 0 healthy, 2 API key/auth needed, 1 unreachable. |
+| `banks [--shared-root PATH] [--json]` | query | List existing Hindsight banks without changing them. |
+| `create-bank BANK_ID [--name NAME] [--dry-run] [--shared-root PATH] [--json]` | action | Create one missing bank; an existing bank is left unchanged. `--dry-run` prints the plan. |
+| `import-template BANK_ID [--file PATH] [--dry-run] [--shared-root PATH] [--json]` | action | Preview or apply the bundled teammate template to an existing bank. Run with `--dry-run` first. |
 | `verify [--shared-root PATH] [--json]` | query | Re-check config, health and bank access. Exit 0 verified, 3 not verified. |
 | `uninstall [--dry-run | --yes] [--shared-root PATH] [--json]` | action | Dry run lists only this skill's managed config folder; `--yes` removes only `<Shared>/openbot-config/skills/hindsight-setup/`. It does not delete Hindsight banks, the server or agent enrollments. |
 | `selftest` | test | Run the offline end-to-end suite with a local fake Hindsight server. Exit 0 passed, 1 failed. |

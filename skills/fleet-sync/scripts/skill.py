@@ -1,0 +1,1441 @@
+#!/usr/bin/env python3
+"""Single entry point for the fleet-sync skill.
+
+Common commands: describe, setup, status, gate, verify, uninstall, selftest.
+Capability commands: register, unregister, apply, capture.
+
+Exit codes: 0 ok/ready, 1 error, 2 setup/answer needed, 3 verification mismatch/drift.
+"""
+
+from __future__ import annotations
+
+import argparse
+import difflib
+import json
+import os
+import pathlib
+import re
+import stat
+import subprocess
+import sys
+import urllib.parse
+from typing import Any, Sequence
+
+HERE = pathlib.Path(__file__).resolve()
+SCRIPTS_DIR = HERE.parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from skillkit_bootstrap import SkillkitUnavailable, load_skillkit  # noqa: E402
+
+REQUIRED_SKILLKIT_API = 1
+try:
+    _SKILLKIT = load_skillkit(HERE, sys.argv[1:], required_api=REQUIRED_SKILLKIT_API)
+except SkillkitUnavailable as exc:
+    for _stream in (sys.stdout, sys.stderr):
+        _reconfigure = getattr(_stream, "reconfigure", None)
+        if _reconfigure is not None:
+            try:
+                _reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+    if "--json" in sys.argv[1:]:
+        print(json.dumps(exc.payload, ensure_ascii=True, indent=2))
+    else:
+        print(f"ASK: {exc.payload.get('ask', 'shared openbot_skillkit is unavailable')}")
+    raise SystemExit(2)
+
+from openbot_skillkit import (  # noqa: E402
+    config as skill_config,
+    console,
+    files,
+    gates,
+    net,
+    paths,
+    setup as setup_mod,
+    uninstall as uninstall_mod,
+)
+
+import fleet_ops as ops  # noqa: E402
+
+SLUG = "fleet-sync"
+VERSION = "1.0.0"
+SUMMARY = (
+    "Sync OpenBot host registration, composed AGENTS.md directives/roles, and "
+    "agent profile metadata (title, description) with an openbot-fleet repository."
+)
+DEFAULTS: dict[str, Any] = {
+    "fleet_repo_path": "",
+    "fleet_repo_url": "",
+    "host": "",
+    "agents_root": "",
+    "openbot_config": "",
+}
+COMMANDS = {
+    "describe": "print this skill signature as JSON",
+    "setup": "configure fleet_repo_path, host, agents_root, and openbot_config (supports --dry-run)",
+    "status": "read-only summary of fleet registration and live agent drift",
+    "gate": "deterministic wake decision for fleet-sync routine (supports --dry-run)",
+    "register": "register this existing live host and its agents into openbot-fleet (--force to overwrite; --dry-run)",
+    "unregister": "remove hosts/<host>/ from openbot-fleet without touching live server (dry-run unless --yes)",
+    "apply": "unidirectional Fleet -> Server: compose AGENTS.md and update profile title/description (--dry-run)",
+    "capture": "explicit Server -> Fleet: capture live agent role and profile changes back to fleet (--dry-run)",
+    "verify": "compare live host and agents against openbot-fleet; exit 3 on drift or missing setup",
+    "uninstall": "list then remove only this skill's managed data folder (--dry-run | --yes)",
+    "selftest": "run offline unit and end-to-end tests",
+}
+
+
+def _validate_setting(key: str, value: Any) -> str | None:
+    if not isinstance(value, str):
+        return "must be a string"
+    cleaned = value.strip()
+    if key == "host" and not ops.HOST_SLUG_RE.match(cleaned):
+        return "host slug must be 2..31 lowercase letters, digits, or hyphens"
+    if key == "fleet_repo_url" and cleaned:
+        if any(ch.isspace() for ch in cleaned) or cleaned.startswith("-"):
+            return "must be a clean repository URL"
+        if any(ch in cleaned for ch in ("\n", "\r", ";", "&", "|", "`", "$")):
+            return "must not contain unsafe shell characters"
+        if cleaned.startswith("git@"):
+            if not re.fullmatch(r"git@[A-Za-z0-9._-]+:[A-Za-z0-9._/@-]+", cleaned):
+                return "must be a clean git URL"
+            return None
+        try:
+            parsed = urllib.parse.urlsplit(cleaned)
+        except ValueError:
+            return "must be a valid repository URL"
+        if parsed.scheme.lower() not in ("https", "http", "ssh", "git") or not parsed.netloc:
+            return "unsupported repository URL scheme"
+        if parsed.username is not None or parsed.password is not None:
+            return "must not contain embedded credentials"
+    return None
+
+
+def _has_symlink_in_tree(folder: pathlib.Path) -> pathlib.Path | None:
+    if folder.is_symlink():
+        return folder
+    if not folder.is_dir():
+        return None
+    for root, dirs, files_list in os.walk(folder, followlinks=False):
+        root_path = pathlib.Path(root)
+        for name in (*dirs, *files_list):
+            candidate = root_path / name
+            if candidate.is_symlink():
+                return candidate
+    return None
+
+
+def _load_cfg(shared_root: str | None) -> tuple[dict[str, Any], int | None]:
+    try:
+        cfg = skill_config.load(SLUG, defaults=DEFAULTS, shared_root=shared_root)
+        return cfg, None
+    except skill_config.ConfigMissing as exc:
+        return {"error": str(exc)}, console.EXIT_NEEDS_INPUT
+    except paths.PathError as exc:
+        return {"error": str(exc)}, console.EXIT_NEEDS_INPUT
+
+
+def _resolve_context(
+    cfg: dict[str, Any], shared_root: str | None
+) -> tuple[pathlib.Path, str, pathlib.Path, pathlib.Path]:
+    host = str(cfg.get("host") or "").strip()
+    if not ops.HOST_SLUG_RE.match(host):
+        raise ops.FleetError("host is missing or invalid in config; run setup", console.EXIT_NEEDS_INPUT)
+    raw_repo = str(cfg.get("fleet_repo_path") or "").strip()
+    if not raw_repo:
+        raise ops.FleetError("fleet_repo_path is missing in config; run setup", console.EXIT_NEEDS_INPUT)
+    repo_dir = ops.resolve_fleet_repo(raw_repo, script_path=HERE)
+    if not ops.is_valid_fleet_repo(repo_dir):
+        raise ops.FleetError(
+            f"fleet repository at {repo_dir} is missing directives/common.d (or common.md) or hosts/",
+            console.EXIT_NEEDS_INPUT,
+        )
+    agents_root = pathlib.Path(str(cfg.get("agents_root") or ops.probe_agents_root(shared_root))).expanduser()
+    openbot_config = pathlib.Path(
+        str(cfg.get("openbot_config") or ops.probe_openbot_config())
+    ).expanduser()
+    return repo_dir, host, agents_root, openbot_config
+
+
+def _matches_agent_filter(
+    target_agent: str, slug: str, host: str, profile: dict[str, Any]
+) -> bool:
+    aid = str(profile.get("agent_id") or "")
+    return target_agent in (slug, f"{slug}@{host}", aid, str(profile.get("name") or ""))
+
+
+def _compute_drift(
+    repo_dir: pathlib.Path,
+    host: str,
+    agents_root: pathlib.Path,
+    openbot_config: pathlib.Path,
+    *,
+    target_agent: str | None = None,
+) -> dict[str, Any]:
+    host_doc, fleet_agents = ops.load_fleet_host(repo_dir, host)
+    live_agents, conn, warnings = ops.load_live_agents(
+        agents_root=agents_root, openbot_config=openbot_config
+    )
+    common_text, host_directives = ops.read_fleet_directives(repo_dir, host)
+    if host_doc is None:
+        return {
+            "registered": False,
+            "host": host,
+            "fleet_agents": 0,
+            "live_agents": len(live_agents),
+            "conn": conn,
+            "warnings": warnings,
+            "items": [],
+            "drift_count": 0,
+            "live_list": live_agents,
+        }
+
+    items: list[dict[str, Any]] = []
+    drift_count = 0
+    matched_live_ids: set[str] = set()
+    matched_fleet_count = 0
+
+    for entry in fleet_agents:
+        slug = entry["slug"]
+        profile = entry["profile"]
+        if target_agent and not _matches_agent_filter(target_agent, slug, host, profile):
+            continue
+        matched_fleet_count += 1
+        live = ops.match_live_agent(profile, slug, live_agents)
+        mode = str(profile.get("agents_md_mode") or "composed")
+        expected_agents_md = ops.compose_agents_md(
+            common_text, host_directives, entry["role_text"], mode=mode
+        )
+        if live is None:
+            drift_count += 1
+            items.append(
+                {
+                    "id": f"{slug}@{host}",
+                    "slug": slug,
+                    "status": "missing_on_host",
+                    "changes": ["agent missing on live host"],
+                }
+            )
+            continue
+        matched_live_ids.add(live["id"])
+        changes: list[str] = []
+        live_md = live.get("instructions_text")
+        if live_md is None or ops.normalize_text(live_md) != ops.normalize_text(expected_agents_md):
+            changes.append("AGENTS.md")
+        if live.get("db_present"):
+            if str(live.get("title") or "").strip() != str(profile.get("title") or "").strip():
+                changes.append("title")
+            if str(live.get("description") or "").strip() != str(profile.get("description") or "").strip():
+                changes.append("description")
+        else:
+            warnings.append(
+                f"{slug}@{host}: missing from openbot.db; skipped title/description comparison"
+            )
+        if changes:
+            drift_count += 1
+        items.append(
+            {
+                "id": f"{slug}@{host}",
+                "slug": slug,
+                "agent_id": live["id"],
+                "name": live["name"],
+                "status": "drift" if changes else "in_sync",
+                "changes": changes,
+                "api_accessible": live["api_accessible"],
+                "expected_agents_md": expected_agents_md,
+                "live": live,
+                "profile": profile,
+                "role_text": entry["role_text"],
+            }
+        )
+
+    if target_agent and matched_fleet_count == 0:
+        raise ops.FleetError(f"no registered agent matches {target_agent!r} on host {host}")
+
+    untracked = [
+        {"agent_id": a["id"], "name": a["name"]}
+        for a in live_agents
+        if a["id"] not in matched_live_ids and not target_agent
+    ]
+    return {
+        "registered": True,
+        "host": host,
+        "host_doc": host_doc,
+        "fleet_agents": len(fleet_agents),
+        "live_agents": len(live_agents),
+        "conn": conn,
+        "warnings": warnings,
+        "items": items,
+        "untracked_live_agents": untracked,
+        "drift_count": drift_count,
+        "live_list": live_agents,
+    }
+
+
+def _unified_diff(old_text: str, new_text: str, label: str) -> list[str]:
+    old_lines = old_text.replace("\r\n", "\n").splitlines()
+    new_lines = new_text.replace("\r\n", "\n").splitlines()
+    raw = list(
+        difflib.unified_diff(
+            old_lines,
+            new_lines,
+            fromfile=f"live/{label}",
+            tofile=f"fleet/{label}",
+            lineterm="",
+            n=2,
+        )
+    )
+    return ops.redact_lines(raw)
+
+
+def _format_apply_lines(
+    label: str,
+    host: str,
+    results: list[dict[str, Any]],
+    changed_count: int,
+    errors: int,
+    warnings: list[str],
+) -> str:
+    lines = [
+        f"{label}: {host} processed {len(results)} agent(s), {changed_count} changed, {errors} error(s)"
+    ]
+    for res in results:
+        action = res["action"]
+        changes = res.get("changes") or []
+        change_text = f" [{', '.join(changes)}]" if changes else ""
+        lines.append(f"  - {res['id']}: {action}{change_text}")
+        detail = res.get("detail") or {}
+        if "title" in detail:
+            t = detail["title"]
+            lines.append(
+                f"      title: {ops.redact_line(str(t['old']))!r} -> {ops.redact_line(str(t['new']))!r}"
+            )
+        if "description" in detail:
+            d = detail["description"]
+            lines.append(f"      description: {d['old_len']} chars -> {d['new_len']} chars")
+        if "agents_md_diff" in detail:
+            diff_lines = detail["agents_md_diff"]
+            preview = diff_lines[:30]
+            for dline in preview:
+                lines.append(f"      {dline}")
+            if len(diff_lines) > 30:
+                lines.append(f"      ... ({len(diff_lines) - 30} more diff lines)")
+    for warn in warnings:
+        lines.append(f"  warn: {warn}")
+    return "\n".join(lines)
+
+
+def _strip_internal(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    cleaned: list[dict[str, Any]] = []
+    for item in items:
+        cleaned.append(
+            {
+                k: v
+                for k, v in item.items()
+                if k not in ("expected_agents_md", "live", "profile", "role_text")
+            }
+        )
+    return cleaned
+
+
+def _write_instruction_file_preserving_mode(path: pathlib.Path, content: str) -> None:
+    existing_mode: int | None = None
+    if path.exists():
+        existing_mode = stat.S_IMODE(path.stat().st_mode)
+    files.atomic_write_text(path, content, private=False)
+    if existing_mode is not None:
+        files.guarded_chmod(path, existing_mode)
+
+
+def cmd_describe(args: argparse.Namespace) -> int:
+    payload = {
+        "name": SLUG,
+        "version": VERSION,
+        "summary": SUMMARY,
+        "kind": "capability",
+        "requires_config": True,
+        "commands": COMMANDS,
+        "config_keys": list(DEFAULTS),
+        "exit_codes": {"0": "ok", "1": "error", "2": "setup_needed", "3": "drift"},
+        "skillkit": {
+            "source": _SKILLKIT.get("source"),
+            "api": _SKILLKIT.get("api"),
+            "version": _SKILLKIT.get("version"),
+        },
+    }
+    console.print_json(payload)
+    return console.EXIT_OK
+
+
+def cmd_setup(args: argparse.Namespace) -> int:
+    probed_repo = args.fleet_repo_path or ops.probe_fleet_repo(script_path=HERE)
+    probed_host = args.host or ops.default_host_slug()
+    probed_agents = args.agents_root or ops.probe_agents_root(args.shared_root)
+    probed_config = args.openbot_config or ops.probe_openbot_config()
+
+    provided: dict[str, Any] = {}
+    if probed_repo:
+        provided["fleet_repo_path"] = probed_repo
+    if args.fleet_repo_url:
+        provided["fleet_repo_url"] = args.fleet_repo_url
+    if probed_host:
+        provided["host"] = probed_host
+    if probed_agents:
+        provided["agents_root"] = probed_agents
+    if probed_config:
+        provided["openbot_config"] = probed_config
+
+    def readiness(cfg: dict[str, Any]) -> dict[str, Any]:
+        try:
+            repo_dir = ops.resolve_fleet_repo(str(cfg["fleet_repo_path"]), script_path=HERE)
+        except ops.FleetError as exc:
+            return {"ready": False, "status": "fleet_repo_invalid", "ask": str(exc)}
+        if not ops.is_valid_fleet_repo(repo_dir):
+            return {
+                "ready": False,
+                "status": "fleet_repo_invalid",
+                "ask": (
+                    f"fleet repository at {repo_dir} is missing directives/common.d "
+                    "(or directives/common.md) or hosts/. Clone openbot-fleet or pass "
+                    "--fleet-repo-path <path>"
+                ),
+            }
+        openbot_cfg_dir = pathlib.Path(str(cfg["openbot_config"])).expanduser()
+        db_file = openbot_cfg_dir / "openbot.db"
+        if db_file.is_symlink():
+            return {
+                "ready": False,
+                "status": "openbot_db_invalid",
+                "ask": f"openbot.db must not be a symlink: {db_file}",
+            }
+        if not db_file.is_file() and not args.allow_partial_local_scripts:
+            return {
+                "ready": False,
+                "status": "openbot_db_needed",
+                "ask": (
+                    f"openbot.db not found under openbot_config ({openbot_cfg_dir}). "
+                    "Pass --openbot-config <userData path> pointing at the host's OpenBot data directory "
+                    "(or --allow-partial-local-scripts to continue without openbot.db)."
+                ),
+            }
+        ls_check = ops.check_local_scripts_readiness(openbot_cfg_dir)
+        if not ls_check["listener_active"] or not ls_check["reachable"]:
+            if not args.allow_partial_local_scripts:
+                return {
+                    "ready": False,
+                    "status": "local_scripts_needed",
+                    "details": {"local_scripts": ls_check},
+                    "ask": (
+                        f"OpenBot Local scripts API is not reachable ({ls_check['error']}). "
+                        "Ensure OpenBot is running and enable 'Local scripts' in agent settings "
+                        "(or pass --allow-partial-local-scripts for AGENTS.md-only setup)."
+                    ),
+                }
+            return {
+                "ready": True,
+                "status": "configured",
+                "details": {
+                    "fleet_repo": str(repo_dir),
+                    "host": cfg["host"],
+                    "local_scripts": ls_check,
+                },
+                "line": f"configured {SLUG} (partial): host={cfg['host']} local_scripts=off",
+            }
+        missing = ls_check["missing_agents"]
+        if missing and not args.allow_partial_local_scripts:
+            names = ", ".join(item["name"] for item in missing)
+            return {
+                "ready": False,
+                "status": "local_scripts_missing_on_agents",
+                "details": {"local_scripts": ls_check},
+                "ask": (
+                    f"Local scripts is disabled on agent(s): {names}. "
+                    "Enable 'Local scripts' in each agent's OpenBot settings so fleet-sync can "
+                    "update profile title/description, then re-run setup (or pass "
+                    "--allow-partial-local-scripts to continue with AGENTS.md-only sync for them)."
+                ),
+            }
+        try:
+            host_doc, fleet_agents = ops.load_fleet_host(repo_dir, str(cfg["host"]))
+        except ops.FleetError as exc:
+            return {"ready": False, "status": "fleet_repo_invalid", "ask": str(exc)}
+        return {
+            "ready": True,
+            "status": "configured",
+            "details": {
+                "fleet_repo": str(repo_dir),
+                "host": cfg["host"],
+                "registered": host_doc is not None,
+                "fleet_agents": len(fleet_agents),
+                "local_scripts": ls_check,
+            },
+            "line": (
+                f"configured {SLUG}: host={cfg['host']} repo={repo_dir} "
+                f"registered={host_doc is not None} local_scripts_agents={len(ls_check['api_agent_ids'])}"
+            ),
+        }
+
+    return setup_mod.run_setup(
+        SLUG,
+        defaults=DEFAULTS,
+        provided=provided,
+        required=("fleet_repo_path", "host", "agents_root", "openbot_config"),
+        prompts={
+            "fleet_repo_path": "where is the local openbot-fleet clone? Pass --fleet-repo-path <path>",
+            "host": "what host slug identifies this server? Pass --host <slug>",
+            "agents_root": "where is this host's OpenBot Agents folder? Pass --agents-root <path>",
+            "openbot_config": "where is this host's OpenBot userData folder? Pass --openbot-config <path>",
+        },
+        shared_root=args.shared_root,
+        as_json=args.json,
+        validate=_validate_setting,
+        readiness=readiness,
+        routine_patterns=("fleet-sync-*",),
+        dry_run=bool(getattr(args, "dry_run", False)),
+    )
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    cfg, err = _load_cfg(args.shared_root)
+    if err is not None:
+        msg = f"run setup first ({cfg.get('error')})"
+        console.emit(args.json, {"ok": False, "status": "not_configured", "ask": msg}, f"ASK: {msg}")
+        return err
+    try:
+        repo_dir, host, agents_root, openbot_config = _resolve_context(cfg, args.shared_root)
+        report = _compute_drift(repo_dir, host, agents_root, openbot_config)
+    except ops.FleetError as exc:
+        console.emit(args.json, {"ok": False, "status": "error", "error": str(exc)}, f"error: {exc}")
+        return exc.exit_code
+
+    payload = {
+        "ok": True,
+        "host": host,
+        "fleet_repo": str(repo_dir),
+        "registered": report["registered"],
+        "fleet_agents": report["fleet_agents"],
+        "live_agents": report["live_agents"],
+        "drift_count": report["drift_count"],
+        "untracked_live_agents": report.get("untracked_live_agents", []),
+        "items": _strip_internal(report["items"]),
+        "warnings": report["warnings"],
+    }
+    lines = [
+        f"host={host} registered={report['registered']} "
+        f"fleet_agents={report['fleet_agents']} live_agents={report['live_agents']} "
+        f"drift={report['drift_count']}"
+    ]
+    for item in report["items"]:
+        ch = f" [{', '.join(item['changes'])}]" if item["changes"] else ""
+        lines.append(f"  - {item['id']}: {item['status']}{ch}")
+    console.emit(args.json, payload, "\n".join(lines))
+    return console.EXIT_OK
+
+
+def cmd_verify(args: argparse.Namespace) -> int:
+    cfg, err = _load_cfg(args.shared_root)
+    if err is not None:
+        msg = f"run setup first ({cfg.get('error')})"
+        console.emit(
+            args.json,
+            {"ok": False, "status": "not_verified", "error": msg},
+            f"MISMATCH: {msg}",
+        )
+        return console.EXIT_DIFF
+    try:
+        repo_dir, host, agents_root, openbot_config = _resolve_context(cfg, args.shared_root)
+        report = _compute_drift(repo_dir, host, agents_root, openbot_config)
+    except ops.FleetError as exc:
+        console.emit(
+            args.json,
+            {"ok": False, "status": "not_verified", "error": str(exc)},
+            f"MISMATCH: {exc}",
+        )
+        return console.EXIT_DIFF
+
+    clean = bool(report["registered"]) and report["drift_count"] == 0
+    payload = {
+        "ok": clean,
+        "status": "verified" if clean else "not_verified",
+        "host": host,
+        "registered": report["registered"],
+        "drift_count": report["drift_count"],
+        "items": _strip_internal(report["items"]),
+        "untracked_live_agents": report.get("untracked_live_agents", []),
+        "warnings": report["warnings"],
+    }
+    if not report["registered"]:
+        console.emit(args.json, payload, f"MISMATCH: host {host} is not registered in openbot-fleet")
+        return console.EXIT_DIFF
+    if report["drift_count"] > 0:
+        lines = [f"MISMATCH: {report['drift_count']} agent(s) drifted on host {host}"]
+        for item in report["items"]:
+            if item["changes"]:
+                lines.append(f"  - {item['id']}: {', '.join(item['changes'])}")
+        console.emit(args.json, payload, "\n".join(lines))
+        return console.EXIT_DIFF
+    console.emit(args.json, payload, f"verified: {host} ({report['fleet_agents']} agent(s) in sync)")
+    return console.EXIT_OK
+
+
+def cmd_gate(args: argparse.Namespace) -> int:
+    try:
+        paths.shared_root(args.shared_root)
+    except paths.PathError:
+        console.print_json({"wakeAgent": True, "reason": "shared_root_needed"})
+        return console.EXIT_OK
+    cfg, err = _load_cfg(args.shared_root)
+    if err is not None:
+        decision, _ = gates.run_gate(
+            SLUG,
+            "sync",
+            fingerprint_value="unconfigured",
+            blockers=["setup_needed"],
+            force=args.force,
+            read_only=args.dry_run,
+            shared_root=args.shared_root,
+        )
+        return console.EXIT_OK if decision is not None else console.EXIT_ERROR
+    try:
+        repo_dir, host, agents_root, openbot_config = _resolve_context(cfg, args.shared_root)
+        report = _compute_drift(repo_dir, host, agents_root, openbot_config)
+    except ops.FleetError as exc:
+        gates.run_gate(
+            SLUG,
+            "sync",
+            fingerprint_value="error",
+            blockers=[str(exc)],
+            force=args.force,
+            read_only=args.dry_run,
+            shared_root=args.shared_root,
+        )
+        return console.EXIT_OK
+
+    blockers: list[str] = []
+    if not report["registered"]:
+        blockers.append("host_unregistered")
+    elif report["drift_count"] > 0:
+        blockers.append(f"drift:{report['drift_count']}")
+
+    fp_data = {
+        "host": host,
+        "registered": report["registered"],
+        "items": [
+            {"id": i["id"], "status": i["status"], "changes": i["changes"]} for i in report["items"]
+        ],
+    }
+    gates.run_gate(
+        SLUG,
+        "sync",
+        fingerprint_value=gates.fingerprint(fp_data),
+        blockers=blockers,
+        force=args.force,
+        read_only=args.dry_run,
+        shared_root=args.shared_root,
+        detail={"host": host, "drift_count": report["drift_count"]},
+    )
+    return console.EXIT_OK
+
+
+def cmd_register(args: argparse.Namespace) -> int:
+    cfg, err = _load_cfg(args.shared_root)
+    if err is not None:
+        msg = f"run setup first ({cfg.get('error')})"
+        console.emit(args.json, {"ok": False, "status": "not_configured", "ask": msg}, f"ASK: {msg}")
+        return err
+    try:
+        repo_dir, cfg_host, agents_root, openbot_config = _resolve_context(cfg, args.shared_root)
+        host = ops.require_host_slug((args.host or cfg_host).strip())
+        if args.pull and not args.dry_run:
+            ops.git_pull_ff(repo_dir)
+        existing_host_doc, existing_agents = ops.load_fleet_host(repo_dir, host)
+        if existing_host_doc is not None and not args.force:
+            raise ops.FleetError(
+                f"host {host} is already registered in {repo_dir}; pass --force to update"
+            )
+        live_agents, _, warnings = ops.load_live_agents(
+            agents_root=agents_root, openbot_config=openbot_config
+        )
+    except ops.FleetError as exc:
+        console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
+        return exc.exit_code
+
+    db_live = [agent for agent in live_agents if agent.get("db_present")]
+    for agent in live_agents:
+        if not agent.get("db_present"):
+            warnings.append(f"{agent['id']}: missing from openbot.db, skipped during register")
+    slug_map = ops.assign_unique_slugs(db_live, existing_agents)
+    host_doc: dict[str, Any] = {
+        "schema": 1,
+        "host": host,
+        "os": args.os or ops.default_os_name(),
+        "runtime": args.runtime or ops.detect_runtime(),
+        "agents_root": str(agents_root),
+        "openbot_config": str(openbot_config),
+    }
+    dokploy_app = (
+        args.dokploy_app
+        or (str(existing_host_doc.get("dokploy_app") or "").strip() if existing_host_doc else "")
+    )
+    if dokploy_app:
+        if ops.secret_matches(dokploy_app):
+            msg = "refusing to register secret-like content in dokploy_app"
+            console.emit(args.json, {"ok": False, "error": msg}, f"error: {msg}")
+            return console.EXIT_ERROR
+        host_doc["dokploy_app"] = dokploy_app
+
+    try:
+        common_text, host_dir_text = ops.read_fleet_directives(repo_dir, host)
+    except ops.FleetError as exc:
+        console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
+        return exc.exit_code
+
+    planned_agents: list[dict[str, Any]] = []
+    secret_findings: list[str] = []
+    limit_errors: list[str] = []
+    for agent in db_live:
+        desc = str(agent["description"] or "").strip()
+        if not desc:
+            warnings.append(f"{agent['name']} ({agent['id']}): empty description; using placeholder for schema validity")
+            desc = f"Agent {agent['name']} on {host}."
+        if len(desc) > ops.MAX_DESCRIPTION_CHARS:
+            warnings.append(
+                f"{agent['name']} ({agent['id']}): description exceeds {ops.MAX_DESCRIPTION_CHARS} chars; truncated"
+            )
+            desc = desc[: ops.MAX_DESCRIPTION_CHARS]
+        name = str(agent["name"]).strip()[: ops.MAX_NAME_CHARS] or str(agent["id"])[: ops.MAX_NAME_CHARS]
+        title = str(agent["title"] or "").strip()[: ops.MAX_TITLE_CHARS]
+
+        slug = slug_map[agent["id"]]
+        raw_md = agent.get("instructions_text") or ""
+        mode, _, role_body = ops.split_agents_md(raw_md)
+        if not role_body:
+            mode = "composed"
+            role_body = f"# Role Specifics: {name}\n\n- Role details go here.\n"
+        else:
+            role_body = role_body.rstrip() + "\n"
+
+        if any(ops.secret_matches(val) for val in (role_body, desc, name, title)):
+            secret_findings.append(f"{slug}@{host}")
+
+        rendered_len = len(ops.compose_agents_md(common_text, host_dir_text, role_body, mode=mode))
+        if rendered_len > ops.MAX_AGENTS_MD_CHARS:
+            limit_errors.append(
+                f"{slug}@{host} ({rendered_len} > {ops.MAX_AGENTS_MD_CHARS} chars)"
+            )
+
+        profile_doc = {
+            "schema": 1,
+            "slug": slug,
+            "agent_id": agent["id"],
+            "name": name,
+            "title": title,
+            "description": desc,
+            "agents_md_mode": mode,
+        }
+        planned_agents.append(
+            {
+                "id": f"{slug}@{host}",
+                "slug": slug,
+                "agent_id": agent["id"],
+                "agents_md_mode": mode,
+                "profile": profile_doc,
+                "role_text": role_body,
+            }
+        )
+
+    if secret_findings:
+        msg = "refusing to register secret-like content for: " + ", ".join(secret_findings)
+        console.emit(args.json, {"ok": False, "error": msg}, f"error: {msg}")
+        return console.EXIT_ERROR
+    if limit_errors:
+        msg = "rendered AGENTS.md exceeds OpenBot limit for: " + ", ".join(limit_errors)
+        console.emit(args.json, {"ok": False, "error": msg}, f"error: {msg}")
+        return console.EXIT_ERROR
+
+    planned_slugs = {item["slug"] for item in planned_agents}
+    stale_slugs = sorted(entry["slug"] for entry in existing_agents if entry["slug"] not in planned_slugs)
+    if args.prune and not planned_agents and existing_agents:
+        msg = (
+            f"refusing --prune for {host}: 0 agents found in openbot.db while "
+            f"{len(existing_agents)} exist in openbot-fleet (check --openbot-config)"
+        )
+        console.emit(args.json, {"ok": False, "error": msg}, f"error: {msg}")
+        return console.EXIT_ERROR
+    if stale_slugs and not args.prune:
+        warnings.append(
+            "stale fleet agent folders kept (pass --prune to remove): " + ", ".join(stale_slugs)
+        )
+
+    hosts_root = repo_dir / "hosts"
+    host_dir = hosts_root / host
+    if hosts_root.is_symlink() or host_dir.is_symlink() or (host_dir / "agents").is_symlink():
+        msg = "fleet hosts/ or host agents/ directory must not be a symlink"
+        console.emit(args.json, {"ok": False, "error": msg}, f"error: {msg}")
+        return console.EXIT_ERROR
+    if not args.dry_run:
+        for item in planned_agents:
+            agent_dir = host_dir / "agents" / item["slug"]
+            if agent_dir.is_symlink():
+                msg = f"{agent_dir} must not be a symlink"
+                console.emit(args.json, {"ok": False, "error": msg}, f"error: {msg}")
+                return console.EXIT_ERROR
+        if args.prune:
+            for stale in stale_slugs:
+                stale_dir = host_dir / "agents" / stale
+                sym = _has_symlink_in_tree(stale_dir)
+                if sym is not None:
+                    msg = f"refusing to prune symlinked path: {sym}"
+                    console.emit(args.json, {"ok": False, "error": msg}, f"error: {msg}")
+                    return console.EXIT_ERROR
+        files.atomic_write_json(host_dir / "host.json", host_doc, private=False)
+        for item in planned_agents:
+            agent_dir = host_dir / "agents" / item["slug"]
+            files.atomic_write_json(agent_dir / "profile.json", item["profile"], private=False)
+            files.atomic_write_text(agent_dir / "role.md", item["role_text"], private=False)
+        if args.prune:
+            for stale in stale_slugs:
+                stale_dir = host_dir / "agents" / stale
+                if stale_dir.is_dir() and files.is_within(stale_dir, host_dir / "agents"):
+                    files.remove_tree(stale_dir)
+        try:
+            ops.run_fleet_check(repo_dir)
+        except ops.FleetError as exc:
+            console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
+            return exc.exit_code
+
+    commit_result = None
+    if args.commit and not args.dry_run:
+        try:
+            commit_result = ops.git_commit_paths(
+                repo_dir,
+                [f"hosts/{host}"],
+                f"fleet: register {host}",
+                git_name=args.git_name,
+                git_email=args.git_email,
+            )
+        except ops.FleetError as exc:
+            console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
+            return exc.exit_code
+
+    payload = {
+        "ok": True,
+        "dry_run": bool(args.dry_run),
+        "host": host,
+        "host_dir": str(host_dir),
+        "agents": [
+            {"id": i["id"], "agent_id": i["agent_id"], "agents_md_mode": i["agents_md_mode"]}
+            for i in planned_agents
+        ],
+        "pruned": stale_slugs if args.prune else [],
+        "commit": commit_result,
+        "warnings": warnings,
+    }
+    prefix = "dry-run register" if args.dry_run else "registered"
+    lines = [f"{prefix}: {host} ({len(planned_agents)} agent(s)) -> {host_dir}"]
+    for item in planned_agents:
+        lines.append(
+            f"  - {item['id']} (id={item['agent_id']}, mode={item['agents_md_mode']}, "
+            f"title={item['profile']['title']!r})"
+        )
+    for warn in warnings:
+        lines.append(f"  warn: {warn}")
+    console.emit(args.json, payload, "\n".join(lines))
+    return console.EXIT_OK
+
+
+def cmd_unregister(args: argparse.Namespace) -> int:
+    cfg, err = _load_cfg(args.shared_root)
+    if err is not None:
+        msg = f"run setup first ({cfg.get('error')})"
+        console.emit(args.json, {"ok": False, "status": "not_configured", "ask": msg}, f"ASK: {msg}")
+        return err
+    try:
+        repo_dir, cfg_host, _, _ = _resolve_context(cfg, args.shared_root)
+        host = ops.require_host_slug((args.host or cfg_host).strip())
+        hosts_root = repo_dir / "hosts"
+        if hosts_root.is_symlink():
+            raise ops.FleetError("hosts/ must not be a symlink")
+        host_dir = hosts_root / host
+        if not files.is_within(host_dir, hosts_root):
+            raise ops.FleetError(f"host directory escapes hosts/: {host_dir}")
+    except ops.FleetError as exc:
+        console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
+        return exc.exit_code
+
+    existed = host_dir.exists() or host_dir.is_symlink()
+    dry_run = bool(args.dry_run or not args.yes)
+    if existed and not dry_run:
+        sym = _has_symlink_in_tree(host_dir)
+        if sym is not None:
+            console.emit(
+                args.json,
+                {"ok": False, "error": f"{sym} is a symlink; refusing to delete"},
+                f"error: {sym} is a symlink; refusing to delete",
+            )
+            return console.EXIT_ERROR
+        files.remove_tree(host_dir)
+        try:
+            ops.run_fleet_check(repo_dir)
+        except ops.FleetError as exc:
+            console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
+            return exc.exit_code
+
+    commit_result = None
+    if existed and args.commit and not dry_run:
+        try:
+            commit_result = ops.git_commit_paths(
+                repo_dir,
+                [f"hosts/{host}"],
+                f"fleet: unregister {host}",
+                git_name=args.git_name,
+                git_email=args.git_email,
+            )
+        except ops.FleetError as exc:
+            console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
+            return exc.exit_code
+
+    payload = {
+        "ok": True,
+        "dry_run": dry_run,
+        "host": host,
+        "existed": existed,
+        "removed": bool(existed and not dry_run),
+        "commit": commit_result,
+    }
+    if not existed:
+        console.emit(args.json, payload, f"unregister: {host} was not registered")
+        return console.EXIT_OK
+    if dry_run:
+        console.emit(
+            args.json,
+            payload,
+            f"dry-run unregister: would remove {host_dir} (pass --yes to apply; live server untouched)",
+        )
+        return console.EXIT_OK
+    console.emit(args.json, payload, f"unregistered: {host} (live server untouched)")
+    return console.EXIT_OK
+
+
+def cmd_apply(args: argparse.Namespace) -> int:
+    cfg, err = _load_cfg(args.shared_root)
+    if err is not None:
+        msg = f"run setup first ({cfg.get('error')})"
+        console.emit(args.json, {"ok": False, "status": "not_configured", "ask": msg}, f"ASK: {msg}")
+        return err
+    try:
+        repo_dir, host, agents_root, openbot_config = _resolve_context(cfg, args.shared_root)
+        if args.pull and not args.dry_run:
+            ops.git_pull_ff(repo_dir)
+        report = _compute_drift(
+            repo_dir, host, agents_root, openbot_config, target_agent=args.agent or None
+        )
+    except ops.FleetError as exc:
+        console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
+        return exc.exit_code
+
+    if not report["registered"]:
+        msg = f"host {host} is not registered in openbot-fleet; run register first"
+        console.emit(args.json, {"ok": False, "error": msg}, f"error: {msg}")
+        return console.EXIT_ERROR
+
+    conn = report["conn"]
+    warnings = list(report["warnings"])
+    results: list[dict[str, Any]] = []
+    errors = 0
+
+    for item in report["items"]:
+        if item["status"] == "missing_on_host":
+            errors += 1
+            results.append({"id": item["id"], "action": "missing_on_host", "changes": item["changes"]})
+            continue
+        changes = list(item["changes"])
+        if not changes:
+            results.append({"id": item["id"], "action": "no_change", "changes": []})
+            continue
+        live = item["live"]
+        profile = item["profile"]
+        detail: dict[str, Any] = {}
+        if "title" in changes:
+            detail["title"] = {
+                "old": str(live.get("title") or "").strip(),
+                "new": str(profile.get("title") or "").strip(),
+            }
+        if "description" in changes:
+            detail["description"] = {
+                "old_len": len(str(live.get("description") or "").strip()),
+                "new_len": len(str(profile.get("description") or "").strip()),
+            }
+        if "AGENTS.md" in changes:
+            detail["agents_md_diff"] = _unified_diff(
+                live.get("instructions_text") or "",
+                item["expected_agents_md"],
+                f"{item['slug']}/AGENTS.md",
+            )
+        if args.dry_run:
+            results.append(
+                {
+                    "id": item["id"],
+                    "action": "would_apply",
+                    "changes": changes,
+                    "detail": detail,
+                }
+            )
+            continue
+
+        # Pre-flight validation before any write for this agent
+        pre_errors: list[str] = []
+        if "AGENTS.md" in changes and len(item["expected_agents_md"]) > ops.MAX_AGENTS_MD_CHARS:
+            pre_errors.append(
+                f"{item['id']}: rendered AGENTS.md is {len(item['expected_agents_md'])} chars "
+                f"(exceeds OpenBot limit {ops.MAX_AGENTS_MD_CHARS})"
+            )
+        if "title" in changes or "description" in changes:
+            if not (item["api_accessible"] and conn is not None):
+                pre_errors.append(
+                    f"{item['id']}: Local scripts is off; cannot update profile title/description via API"
+                )
+            else:
+                try:
+                    ops.validate_profile_fields(
+                        title=str(profile.get("title") or "").strip() if "title" in changes else None,
+                        description=str(profile.get("description") or "").strip() if "description" in changes else None,
+                    )
+                except ops.FleetError as exc:
+                    pre_errors.append(f"{item['id']}: {exc}")
+
+        if pre_errors:
+            errors += len(pre_errors)
+            warnings.extend(pre_errors)
+            results.append(
+                {
+                    "id": item["id"],
+                    "action": "failed",
+                    "changes": [],
+                    "detail": detail,
+                }
+            )
+            continue
+
+        applied: list[str] = []
+        item_errors = 0
+        if "AGENTS.md" in changes:
+            expected_md = item["expected_agents_md"]
+            if item["api_accessible"] and conn is not None:
+                try:
+                    written_name = ops.api_set_instructions(
+                        conn, live["id"], expected_md, expected=live.get("instructions_text")
+                    )
+                    applied.append(f"{written_name}(api)")
+                except (net.NetError, ops.FleetError) as exc:
+                    item_errors += 1
+                    errors += 1
+                    warnings.append(f"{item['id']}: failed to save AGENTS.md via API ({exc})")
+            else:
+                ws = live["workspace"]
+                if ws.is_dir():
+                    try:
+                        target_file = ops.resolve_instruction_file(ws)
+                        _write_instruction_file_preserving_mode(target_file, expected_md)
+                        applied.append(f"{target_file.name}(file)")
+                    except (OSError, ops.FleetError) as exc:
+                        item_errors += 1
+                        errors += 1
+                        warnings.append(f"{item['id']}: failed to write instructions ({exc})")
+                else:
+                    item_errors += 1
+                    errors += 1
+                    warnings.append(f"{item['id']}: workspace {ws} missing and Local scripts off")
+
+        if "title" in changes or "description" in changes:
+            try:
+                ops.api_update_profile(
+                    conn,  # type: ignore[arg-type]
+                    live["id"],
+                    title=str(profile.get("title") or "").strip() if "title" in changes else None,
+                    description=str(profile.get("description") or "").strip() if "description" in changes else None,
+                )
+                applied.extend([c for c in ("title", "description") if c in changes])
+            except (net.NetError, ops.FleetError) as exc:
+                item_errors += 1
+                errors += 1
+                warnings.append(f"{item['id']}: failed to update profile via API ({exc})")
+
+        if item_errors and applied:
+            action = "partial"
+        elif item_errors:
+            action = "failed"
+        else:
+            action = "applied"
+        results.append(
+            {
+                "id": item["id"],
+                "action": action,
+                "changes": applied,
+                "detail": detail,
+            }
+        )
+
+    payload = {
+        "ok": errors == 0,
+        "dry_run": bool(args.dry_run),
+        "host": host,
+        "results": results,
+        "warnings": warnings,
+    }
+    changed_count = sum(1 for r in results if r["action"] in ("applied", "would_apply", "partial"))
+    label = "dry-run apply" if args.dry_run else "apply"
+    console.emit(
+        args.json,
+        payload,
+        _format_apply_lines(label, host, results, changed_count, errors, warnings),
+    )
+    return console.EXIT_OK if errors == 0 else console.EXIT_ERROR
+
+
+def cmd_capture(args: argparse.Namespace) -> int:
+    cfg, err = _load_cfg(args.shared_root)
+    if err is not None:
+        msg = f"run setup first ({cfg.get('error')})"
+        console.emit(args.json, {"ok": False, "status": "not_configured", "ask": msg}, f"ASK: {msg}")
+        return err
+    if args.include_common and not args.agent:
+        msg = "--include-common requires --agent <slug|id> so one agent is chosen explicitly"
+        console.emit(args.json, {"ok": False, "error": msg}, f"error: {msg}")
+        return console.EXIT_ERROR
+    try:
+        repo_dir, host, agents_root, openbot_config = _resolve_context(cfg, args.shared_root)
+        host_doc, fleet_agents = ops.load_fleet_host(repo_dir, host)
+        if host_doc is None:
+            raise ops.FleetError(f"host {host} is not registered in openbot-fleet; run register first")
+        if args.include_common and (repo_dir / "directives" / "common.d").is_dir():
+            raise ops.FleetError(
+                "directives/common.d/ is modular; edit the matching fragment file in "
+                "directives/common.d/ and run scripts/render.py --write-common instead "
+                "of --include-common"
+            )
+        common_text, host_directives = ops.read_fleet_directives(repo_dir, host)
+        if args.include_common and host_directives.strip():
+            raise ops.FleetError(
+                f"host {host} has host-specific directives; cannot promote upper block to "
+                "directives/common.md automatically"
+            )
+        live_agents, _, warnings = ops.load_live_agents(
+            agents_root=agents_root, openbot_config=openbot_config
+        )
+    except ops.FleetError as exc:
+        console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
+        return exc.exit_code
+
+    matched_entries = [
+        entry
+        for entry in fleet_agents
+        if not args.agent or _matches_agent_filter(args.agent, entry["slug"], host, entry["profile"])
+    ]
+    if args.agent and not matched_entries:
+        msg = f"no registered agent matches {args.agent!r} on host {host}"
+        console.emit(args.json, {"ok": False, "error": msg}, f"error: {msg}")
+        return console.EXIT_ERROR
+    if args.include_common and len(matched_entries) > 1:
+        msg = f"--agent {args.agent!r} matched {len(matched_entries)} agents; pass a unique slug or agent_id"
+        console.emit(args.json, {"ok": False, "error": msg}, f"error: {msg}")
+        return console.EXIT_ERROR
+
+    expected_upper = "\n\n".join(
+        part.strip() for part in (common_text, host_directives) if part.strip()
+    )
+
+    planned: list[dict[str, Any]] = []
+    secret_findings: list[str] = []
+    common_new_text: str | None = None
+    errors = 0
+
+    for entry in matched_entries:
+        slug = entry["slug"]
+        profile = dict(entry["profile"])
+        live = ops.match_live_agent(profile, slug, live_agents)
+        if live is None:
+            errors += 1
+            warnings.append(f"{slug}@{host}: missing on live host, skipped")
+            continue
+        if not live.get("db_present"):
+            errors += 1
+            warnings.append(f"{slug}@{host}: missing from openbot.db, skipped to avoid wiping profile")
+            continue
+        raw_md = live.get("instructions_text")
+        if raw_md is None:
+            errors += 1
+            warnings.append(f"{slug}@{host}: live AGENTS.md/CLAUDE.md unreadable or missing, skipped")
+            continue
+
+        desc = str(live["description"] or "").strip()
+        if not desc:
+            errors += 1
+            warnings.append(f"{slug}@{host}: live description is empty; skipped")
+            continue
+        if len(desc) > ops.MAX_DESCRIPTION_CHARS:
+            warnings.append(
+                f"{slug}@{host}: live description exceeds {ops.MAX_DESCRIPTION_CHARS} chars; truncated"
+            )
+            desc = desc[: ops.MAX_DESCRIPTION_CHARS]
+
+        existing_mode = str(profile.get("agents_md_mode") or "composed")
+        mode, upper, role_body = ops.split_agents_md(raw_md)
+        if existing_mode == "composed" and mode == "standalone" and not args.allow_standalone:
+            errors += 1
+            warnings.append(
+                f"{slug}@{host}: # Role Specifics heading missing in live instructions; "
+                "refusing to convert composed agent to standalone (pass --allow-standalone to override)"
+            )
+            continue
+        if not role_body:
+            errors += 1
+            warnings.append(f"{slug}@{host}: live role content is empty, skipped")
+            continue
+
+        role_out = role_body.rstrip() + "\n"
+        name = str(live["name"]).strip()[: ops.MAX_NAME_CHARS] or str(live["id"])[: ops.MAX_NAME_CHARS]
+        title = str(live["title"] or "").strip()[: ops.MAX_TITLE_CHARS]
+        new_profile = {
+            "schema": 1,
+            "slug": slug,
+            "agent_id": live["id"],
+            "name": name,
+            "title": title,
+            "description": desc,
+            "agents_md_mode": mode,
+        }
+
+        if mode == "composed" and ops.normalize_text(upper) != ops.normalize_text(expected_upper):
+            if args.include_common:
+                if ops.secret_matches(upper):
+                    secret_findings.append("directives/common.md")
+                common_new_text = upper.rstrip() + "\n"
+            else:
+                warnings.append(
+                    f"{slug}@{host}: upper directives differ from fleet shared directives; "
+                    "update directives/common.d/ or hosts/<host>/directives.d/ in openbot-fleet"
+                )
+
+        if any(ops.secret_matches(val) for val in (role_out, desc, name, title)):
+            secret_findings.append(f"{slug}@{host}")
+
+        changes: list[str] = []
+        for field in ("name", "title", "description", "agents_md_mode"):
+            if new_profile.get(field) != profile.get(field):
+                changes.append(field)
+        if ops.normalize_text(role_out) != ops.normalize_text(entry["role_text"]):
+            changes.append("role.md")
+
+        planned.append(
+            {
+                "id": f"{slug}@{host}",
+                "entry": entry,
+                "new_profile": new_profile,
+                "role_out": role_out,
+                "changes": changes,
+                "agents_md_mode": mode,
+            }
+        )
+
+    if secret_findings:
+        msg = "refusing to capture secret-like content in: " + ", ".join(secret_findings)
+        console.emit(args.json, {"ok": False, "error": msg}, f"error: {msg}")
+        return console.EXIT_ERROR
+
+    common_updated = common_new_text is not None
+    captured: list[dict[str, Any]] = []
+    for item in planned:
+        changes = item["changes"]
+        if not args.dry_run and changes:
+            files.atomic_write_json(item["entry"]["profile_path"], item["new_profile"], private=False)
+            files.atomic_write_text(item["entry"]["role_path"], item["role_out"], private=False)
+        action = (
+            "no_change"
+            if not changes
+            else ("would_capture" if args.dry_run else "captured")
+        )
+        captured.append(
+            {
+                "id": item["id"],
+                "action": action,
+                "changes": changes,
+                "agents_md_mode": item["agents_md_mode"],
+            }
+        )
+
+    if common_new_text is not None and not args.dry_run:
+        files.atomic_write_text(repo_dir / "directives" / "common.md", common_new_text, private=False)
+
+    any_written = any(item["changes"] for item in captured) or common_updated
+    if not args.dry_run and any_written:
+        try:
+            ops.run_fleet_check(repo_dir)
+        except ops.FleetError as exc:
+            console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
+            return exc.exit_code
+
+    commit_result = None
+    if args.commit and not args.dry_run and any_written:
+        rel_paths = [f"hosts/{host}"] if any(item["changes"] for item in captured) else []
+        if common_updated:
+            rel_paths.append("directives/common.md")
+        try:
+            commit_result = ops.git_commit_paths(
+                repo_dir,
+                rel_paths,
+                f"fleet: capture {args.agent or host}",
+                git_name=args.git_name,
+                git_email=args.git_email,
+            )
+        except ops.FleetError as exc:
+            console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
+            return exc.exit_code
+
+    changed_count = sum(1 for item in captured if item["changes"])
+    payload = {
+        "ok": errors == 0,
+        "dry_run": bool(args.dry_run),
+        "host": host,
+        "captured": captured,
+        "changed_count": changed_count,
+        "common_updated": common_updated,
+        "commit": commit_result,
+        "warnings": warnings,
+    }
+    label = "dry-run capture" if args.dry_run else "capture"
+    lines = [f"{label}: {host} inspected {len(captured)} agent(s), {changed_count} changed, {errors} error(s)"]
+    for item in captured:
+        ch = f" [{', '.join(item['changes'])}]" if item["changes"] else ""
+        lines.append(f"  - {item['id']}: {item['action']}{ch}")
+    if common_updated:
+        lines.append(f"  - directives/common.md: {'would_update' if args.dry_run else 'updated'}")
+    for warn in warnings:
+        lines.append(f"  warn: {warn}")
+    console.emit(args.json, payload, "\n".join(lines))
+    return console.EXIT_OK if errors == 0 else console.EXIT_ERROR
+
+
+def cmd_uninstall(args: argparse.Namespace) -> int:
+    return uninstall_mod.uninstall(
+        SLUG,
+        shared_root=args.shared_root,
+        yes=bool(args.yes and not args.dry_run),
+        as_json=args.json,
+    )
+
+
+def cmd_selftest(args: argparse.Namespace) -> int:
+    selftest_script = SCRIPTS_DIR / "selftest.py"
+    proc = subprocess.run([sys.executable, str(selftest_script)], check=False)
+    return int(proc.returncode)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = console.Parser(prog="fleet-sync", description=SUMMARY)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    def add_common(cmd: argparse.ArgumentParser) -> None:
+        cmd.add_argument("--shared-root", default=None, help="explicit OpenBot Shared folder")
+        cmd.add_argument("--json", action="store_true", help="emit JSON output")
+
+    p_desc = sub.add_parser("describe", help=COMMANDS["describe"])
+    add_common(p_desc)
+    p_desc.set_defaults(func=cmd_describe)
+
+    p_setup = sub.add_parser("setup", help=COMMANDS["setup"])
+    add_common(p_setup)
+    p_setup.add_argument("--fleet-repo-path", default="")
+    p_setup.add_argument("--fleet-repo-url", default="")
+    p_setup.add_argument("--host", default="")
+    p_setup.add_argument("--agents-root", default="")
+    p_setup.add_argument("--openbot-config", default="")
+    p_setup.add_argument(
+        "--allow-partial-local-scripts",
+        action="store_true",
+        help="allow setup to finish even if some agents have Local scripts disabled",
+    )
+    p_setup.add_argument("--dry-run", action="store_true", help="preview setup without writing files")
+    p_setup.set_defaults(func=cmd_setup)
+
+    p_status = sub.add_parser("status", help=COMMANDS["status"])
+    add_common(p_status)
+    p_status.set_defaults(func=cmd_status)
+
+    p_verify = sub.add_parser("verify", help=COMMANDS["verify"])
+    add_common(p_verify)
+    p_verify.set_defaults(func=cmd_verify)
+
+    p_gate = sub.add_parser("gate", help=COMMANDS["gate"])
+    add_common(p_gate)
+    p_gate.add_argument("--force", action="store_true")
+    p_gate.add_argument("--dry-run", action="store_true", help="report the decision without updating state")
+    p_gate.set_defaults(func=cmd_gate)
+
+    p_reg = sub.add_parser("register", help=COMMANDS["register"])
+    add_common(p_reg)
+    p_reg.add_argument("--host", default="")
+    p_reg.add_argument("--os", choices=("linux", "macos", "windows"), default="")
+    p_reg.add_argument("--runtime", choices=("docker", "native"), default="")
+    p_reg.add_argument("--dokploy-app", default="")
+    p_reg.add_argument("--force", action="store_true", help="overwrite existing host registration")
+    p_reg.add_argument("--prune", action="store_true", help="remove fleet agents no longer present on host")
+    p_reg.add_argument("--pull", action="store_true")
+    p_reg.add_argument("--commit", action="store_true")
+    p_reg.add_argument("--git-name", default="")
+    p_reg.add_argument("--git-email", default="")
+    p_reg.add_argument("--dry-run", action="store_true")
+    p_reg.set_defaults(func=cmd_register)
+
+    p_unreg = sub.add_parser("unregister", help=COMMANDS["unregister"])
+    add_common(p_unreg)
+    p_unreg.add_argument("--host", default="")
+    p_unreg.add_argument("--commit", action="store_true")
+    p_unreg.add_argument("--git-name", default="")
+    p_unreg.add_argument("--git-email", default="")
+    mode_unreg = p_unreg.add_mutually_exclusive_group()
+    mode_unreg.add_argument("--yes", action="store_true", help="confirm removal from openbot-fleet")
+    mode_unreg.add_argument("--dry-run", action="store_true", help="preview removal only (default)")
+    p_unreg.set_defaults(func=cmd_unregister)
+
+    p_apply = sub.add_parser("apply", help=COMMANDS["apply"])
+    add_common(p_apply)
+    p_apply.add_argument("--agent", default="")
+    p_apply.add_argument("--pull", action="store_true")
+    p_apply.add_argument("--dry-run", action="store_true")
+    p_apply.set_defaults(func=cmd_apply)
+
+    p_cap = sub.add_parser("capture", help=COMMANDS["capture"])
+    add_common(p_cap)
+    p_cap.add_argument("--agent", default="")
+    p_cap.add_argument("--include-common", action="store_true")
+    p_cap.add_argument("--allow-standalone", action="store_true")
+    p_cap.add_argument("--commit", action="store_true")
+    p_cap.add_argument("--git-name", default="")
+    p_cap.add_argument("--git-email", default="")
+    p_cap.add_argument("--dry-run", action="store_true")
+    p_cap.set_defaults(func=cmd_capture)
+
+    p_un = sub.add_parser("uninstall", help=COMMANDS["uninstall"])
+    add_common(p_un)
+    mode_un = p_un.add_mutually_exclusive_group()
+    mode_un.add_argument("--dry-run", action="store_true")
+    mode_un.add_argument("--yes", action="store_true")
+    p_un.set_defaults(func=cmd_uninstall)
+
+    p_st = sub.add_parser("selftest", help=COMMANDS["selftest"])
+    p_st.set_defaults(func=cmd_selftest)
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    console.configure_stdio()
+    parser = build_parser()
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

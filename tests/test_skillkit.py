@@ -777,6 +777,11 @@ class NetTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             net.request_json("TRACE", self.base + "/get")
 
+    def test_loopback_bypasses_http_proxy(self) -> None:
+        with mock.patch.dict(os.environ, {"HTTP_PROXY": "http://127.0.0.1:9", "http_proxy": "http://127.0.0.1:9"}):
+            result = net.get_json(self.base + "/get", headers={"x-api-key": "loopback-secret"})
+        self.assertEqual(result["text"], "İstanbul")
+
     def test_http_error_closes_response_stream(self) -> None:
         stream = io.BytesIO(b'{"error":"bad"}')
         error = urllib.error.HTTPError(
@@ -930,6 +935,7 @@ class UninstallTests(unittest.TestCase):
         )
         self.assertEqual(code, 0)
         payload = json.loads(output)
+        self.assertTrue(payload["dry_run"])
         self.assertFalse(payload["removed"])
         self.assertIn("config.json", payload["files"])
         self.assertIn("state/gate.json", payload["files"])
@@ -940,6 +946,7 @@ class UninstallTests(unittest.TestCase):
         )
         self.assertEqual(code, 0)
         payload = json.loads(output)
+        self.assertFalse(payload["dry_run"])
         self.assertTrue(payload["removed"])
         self.assertFalse(folder.exists())
         self.assertTrue(host_file.is_file())
@@ -1118,6 +1125,7 @@ class InstallTests(unittest.TestCase):
                 "hindsight-setup",
                 "hindsight-memory",
                 "hindsight-value-check",
+                "fleet-sync",
             ],
         )
 
@@ -1146,7 +1154,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(payload["status"], "not_installed")
         self.assertFalse(payload["ready"])
         self.assertEqual(payload["skills_installed_by_bootstrap"], [])
-        self.assertEqual(payload["recommended_install_order"], ["dokploy-panel-access", "dokploy-openbot-setup", "hindsight-setup", "hindsight-memory", "hindsight-value-check"])
+        self.assertEqual(payload["recommended_install_order"], ["dokploy-panel-access", "dokploy-openbot-setup", "hindsight-setup", "hindsight-memory", "hindsight-value-check", "fleet-sync"])
         self.assertEqual(payload["skills"][0]["slug"], "dokploy-panel-access")
         self.assertIn("get", payload["skills"][0]["commands"])
         self.assertIn("setup", payload["skills"][0]["commands"])
@@ -1160,6 +1168,25 @@ class InstallTests(unittest.TestCase):
             any("never copy" in item or ".agents/skills" in item for item in payload["install_guidance"]["never"])
         )
 
+        proc = run("setup", "--shared-root", shared, "--dry-run", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        dry_payload = json.loads(proc.stdout)
+        self.assertTrue(dry_payload["dry_run"])
+        self.assertEqual(dry_payload["status"], "would_install")
+        self.assertTrue(dry_payload["would_write"])
+        self.assertFalse((self.shared / "openbot-skillkit" / "install.json").exists())
+        self.assertFalse((self.shared / "openbot-config" / "skills" / "openbot-generic-skills" / "config.json").exists())
+
+        # Unsafe repo_url/repo_path values (git flag injection or ext:: helper) are rejected
+        for bad_arg in (
+            "--repo-url=--upload-pack=evil",
+            "--repo-url=ext::sh",
+            "--repo-path=-badpath",
+        ):
+            bad_proc = run("setup", "--shared-root", shared, bad_arg, "--json")
+            self.assertEqual(bad_proc.returncode, 1, bad_proc.stdout + bad_proc.stderr)
+            self.assertEqual(json.loads(bad_proc.stdout)["status"], "invalid_value")
+
         proc = run("--shared-root", shared, "--json")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         payload = json.loads(proc.stdout)
@@ -1169,7 +1196,7 @@ class InstallTests(unittest.TestCase):
         self.assertTrue(payload["skillkit"]["up_to_date"])
         self.assertEqual(payload["skillkit"]["skillkit_api"], 1)
         self.assertEqual(payload["skills_installed_by_bootstrap"], [])
-        self.assertEqual(payload["recommended_install_order"], ["dokploy-panel-access", "dokploy-openbot-setup", "hindsight-setup", "hindsight-memory", "hindsight-value-check"])
+        self.assertEqual(payload["recommended_install_order"], ["dokploy-panel-access", "dokploy-openbot-setup", "hindsight-setup", "hindsight-memory", "hindsight-value-check", "fleet-sync"])
         config_file = self.shared / "openbot-config" / "skills" / "openbot-generic-skills" / "config.json"
         manifest_file = self.shared / "openbot-config" / "skills" / "openbot-generic-skills" / "manifest.json"
         self.assertTrue(config_file.is_file())
@@ -1223,7 +1250,7 @@ class InstallTests(unittest.TestCase):
                 "selftest",
             },
         )
-        self.assertEqual(described["recommended_install_order"], ["dokploy-panel-access", "dokploy-openbot-setup", "hindsight-setup", "hindsight-memory", "hindsight-value-check"])
+        self.assertEqual(described["recommended_install_order"], ["dokploy-panel-access", "dokploy-openbot-setup", "hindsight-setup", "hindsight-memory", "hindsight-value-check", "fleet-sync"])
         self.assertEqual(described["config_keys"], ["repo_url", "repo_path"])
         self.assertEqual(described["install_guidance"]["method"], "openbot-local-skill-tools")
         self.assertEqual(described["skillkit"]["source"], "repo")
@@ -1247,7 +1274,7 @@ class InstallTests(unittest.TestCase):
         proc = run("catalog", "--json")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         catalog = json.loads(proc.stdout)
-        self.assertEqual(catalog["recommended_install_order"], ["dokploy-panel-access", "dokploy-openbot-setup", "hindsight-setup", "hindsight-memory", "hindsight-value-check"])
+        self.assertEqual(catalog["recommended_install_order"], ["dokploy-panel-access", "dokploy-openbot-setup", "hindsight-setup", "hindsight-memory", "hindsight-value-check", "fleet-sync"])
         self.assertIn("get", catalog["skills"][0]["commands"])
         self.assertEqual(catalog["skills_installed_by_bootstrap"], [])
         self.assertEqual(catalog["install_guidance"]["method"], "openbot-local-skill-tools")
@@ -1259,6 +1286,7 @@ class InstallTests(unittest.TestCase):
             "hindsight-setup",
             "hindsight-memory",
             "hindsight-value-check",
+            "fleet-sync",
         ])
         self.assertEqual(
             {item["slug"]: item["order"] for item in catalog["skills"]},
@@ -1268,6 +1296,7 @@ class InstallTests(unittest.TestCase):
                 "hindsight-setup": 20,
                 "hindsight-memory": 30,
                 "hindsight-value-check": 40,
+                "fleet-sync": 50,
             },
         )
 
@@ -1307,6 +1336,7 @@ class InstallTests(unittest.TestCase):
             "hindsight-setup",
             "hindsight-memory",
             "hindsight-value-check",
+            "fleet-sync",
         ])
         self.assertEqual(availability["installed_different_slugs"], ["dokploy-panel-access"])
         self.assertEqual(availability["installed_matching_slugs"], [])
@@ -1317,6 +1347,7 @@ class InstallTests(unittest.TestCase):
             "hindsight-setup",
             "hindsight-memory",
             "hindsight-value-check",
+            "fleet-sync",
         ])
 
         proc = run("availability", "--workspace", str(availability_workspace))
@@ -1327,6 +1358,7 @@ class InstallTests(unittest.TestCase):
         self.assertIn("| 3 | hindsight-setup | 1.0.0 | not installed |", proc.stdout)
         self.assertIn("| 4 | hindsight-memory | 1.0.0 | not installed |", proc.stdout)
         self.assertIn("| 5 | hindsight-value-check | 1.0.0 | not installed |", proc.stdout)
+        self.assertIn("| 6 | fleet-sync | 1.0.0 | not installed |", proc.stdout)
         self.assertIn("other installed skills outside this repo:", proc.stdout)
         self.assertIn("| some-other-skill | 1 |", proc.stdout)
         self.assertNotIn("dokploy-panel-access, hindsight", proc.stdout)
@@ -1366,6 +1398,7 @@ class InstallTests(unittest.TestCase):
         self.assertIn("| 3 | hindsight-setup | 1.0.0 |", proc.stdout)
         self.assertIn("| 4 | hindsight-memory | 1.0.0 |", proc.stdout)
         self.assertIn("| 5 | hindsight-value-check | 1.0.0 |", proc.stdout)
+        self.assertIn("| 6 | fleet-sync | 1.0.0 |", proc.stdout)
         self.assertIn("install-guide <slug>", proc.stdout)
         self.assertIn("refresh-guide <slug>", proc.stdout)
         self.assertIn("repo url:", proc.stdout)
@@ -1435,7 +1468,7 @@ class InstallTests(unittest.TestCase):
         self.assertTrue(refresh["repo"]["configured"])
         self.assertEqual(refresh["guidance"]["repo_url"], fake_repo_url)
         self.assertTrue(
-            any(f"git clone {fake_repo_url} developer/openbot-generic-skills" in step for step in refresh["repo"]["steps"])
+            any(f"git clone -- {fake_repo_url} developer/openbot-generic-skills" in step for step in refresh["repo"]["steps"])
         )
         self.assertTrue(any("git pull --ff-only" in step for step in refresh["repo"]["steps"]))
         self.assertTrue(any("python3 bootstrap.py" in step for step in refresh["repo"]["steps"]))
@@ -1478,7 +1511,7 @@ class InstallTests(unittest.TestCase):
         )
         gate_file = self.shared / "openbot-config" / "skills" / "openbot-generic-skills" / "state" / "gate.json"
         gate_before = gate_file.read_text(encoding="utf-8")
-        proc = run("gate", "--shared-root", shared, "--status", "--force")
+        proc = run("gate", "--shared-root", shared, "--dry-run", "--force")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(
             json.loads(proc.stdout.strip().splitlines()[-1]),
@@ -1496,6 +1529,12 @@ class InstallTests(unittest.TestCase):
         decision = json.loads(proc.stdout.strip().splitlines()[-1])
         self.assertTrue(decision["wakeAgent"])
         self.assertEqual(decision["reason"], "skillkit_invalid")
+        proc = run("setup", "--shared-root", shared, "--dry-run", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        dry_setup = json.loads(proc.stdout)
+        self.assertTrue(dry_setup["dry_run"])
+        self.assertEqual(dry_setup["status"], "would_update")
+        self.assertIn("# tampered", installed_file.read_text(encoding="utf-8"))
         proc = run("setup", "--shared-root", shared, "--json")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(json.loads(proc.stdout)["skillkit"]["status"], "updated")

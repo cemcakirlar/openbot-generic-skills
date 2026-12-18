@@ -34,7 +34,8 @@ openbot-generic-skills/
 │   ├── dokploy-openbot-setup/       # OpenBot host compose lifecycle on Dokploy
 │   ├── hindsight-setup/             # operator onboarding + checklist/template
 │   ├── hindsight-memory/            # agent memory behavior, bank from AGENTS.md
-│   └── hindsight-value-check/       # read-only memory quality/cost audit
+│   ├── hindsight-value-check/       # read-only memory quality/cost audit
+│   └── fleet-sync/                  # register/apply/capture AGENTS.md + profiles with openbot-fleet
 └── tests/                           # library, Hindsight integration, doctor tests and fixtures
 ```
 
@@ -46,9 +47,9 @@ Every skill exposes one entry point with the same core commands and exit codes
 | Command | Purpose |
 | --- | --- |
 | `describe` | JSON signature: name, version, commands, config and secret contract. |
-| `setup` | Validate inputs, save config and manifest, report readiness; idempotent. |
+| `setup` | Validate inputs, save config and manifest, report readiness; idempotent; supports `--dry-run`. |
 | `status` | Read-only readiness check, including a live read-only call where applicable. |
-| `gate` | Deterministic routine decision; last line `{"wakeAgent": bool, "reason": "..."}`; `--status` does not write state. |
+| `gate` | Deterministic routine decision; last line `{"wakeAgent": bool, "reason": "..."}`; `--dry-run` does not write state. |
 | capability commands | At least one query or action command; actions support `--dry-run`. |
 | `verify` | Re-read the result or connection; `0` verified, `3` mismatch. |
 | `uninstall` | Dry run lists the skill's data folder; `--yes` removes only that folder. |
@@ -133,7 +134,7 @@ python3 bootstrap.py install-guide dokploy-panel-access --json
 python3 bootstrap.py refresh-guide dokploy-panel-access --json
 python3 bootstrap.py doctor          # genericness gate: 0 clean, 1 findings
 python3 bootstrap.py verify          # 0 verified, 3 mismatch
-python3 bootstrap.py gate [--status] [--force]
+python3 bootstrap.py gate [--dry-run] [--force]
 python3 bootstrap.py uninstall [--dry-run | --yes]
 python3 bootstrap.py selftest
 ```

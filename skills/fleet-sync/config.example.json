@@ -1,0 +1,7 @@
+{
+  "fleet_repo_path": "developer/openbot-fleet",
+  "fleet_repo_url": "<repo-url>",
+  "host": "my-host",
+  "agents_root": "<agents-root>",
+  "openbot_config": "<openbot-config>"
+}

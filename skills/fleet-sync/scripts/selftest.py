@@ -1,0 +1,696 @@
+#!/usr/bin/env python3
+"""Offline unit and end-to-end selftest for fleet-sync."""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import shutil
+import sqlite3
+import subprocess
+import sys
+import threading
+import tempfile
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HERE = pathlib.Path(__file__).resolve()
+SCRIPTS_DIR = HERE.parent
+SKILL_DIR = SCRIPTS_DIR.parent
+SKILL_SCRIPT = SCRIPTS_DIR / "skill.py"
+REPO_ROOT = SKILL_DIR.parent.parent
+
+if str(REPO_ROOT / "lib") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "lib"))
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import fleet_ops as ops  # noqa: E402
+
+
+class FakeOpenBotState:
+    def __init__(self, agents_root: pathlib.Path, config_dir: pathlib.Path) -> None:
+        self.agents_root = agents_root
+        self.config_dir = config_dir
+        self.agents: dict[str, dict] = {}
+        self.api_disabled: set[str] = set()
+        self.fail_profile_for: set[str] = set()
+        self.profile_updates: list[dict] = []
+        self.instruction_updates: list[dict] = []
+
+    def add_agent(
+        self,
+        agent_id: str,
+        name: str,
+        title: str,
+        description: str,
+        instructions: str,
+        *,
+        filename: str = "AGENTS.md",
+    ) -> pathlib.Path:
+        ws = self.agents_root / agent_id
+        ws.mkdir(parents=True, exist_ok=True)
+        (ws / filename).write_text(instructions, encoding="utf-8")
+        self.agents[agent_id] = {
+            "id": agent_id,
+            "name": name,
+            "title": title,
+            "description": description,
+            "workspacePath": str(ws),
+            "instructionFile": filename,
+        }
+        return ws
+
+    def write_db(self) -> None:
+        self.config_dir.mkdir(parents=True, exist_ok=True)
+        db_path = self.config_dir / "openbot.db"
+        if db_path.exists():
+            db_path.unlink()
+        con = sqlite3.connect(db_path)
+        try:
+            con.execute("CREATE TABLE projection_agents (agent_id TEXT PRIMARY KEY, agent_json TEXT)")
+            for aid, doc in self.agents.items():
+                con.execute("INSERT INTO projection_agents VALUES (?, ?)", (aid, json.dumps(doc)))
+            con.commit()
+        finally:
+            con.close()
+
+
+def start_fake_api(state: FakeOpenBotState, token: str) -> tuple[ThreadingHTTPServer, str]:
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+        def _auth(self) -> bool:
+            return self.headers.get("authorization") == f"Bearer {token}"
+
+        def _send_json(self, code: int, payload: object) -> None:
+            raw = json.dumps(payload).encode("utf-8")
+            self.send_response(code)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self) -> None:
+            if not self._auth():
+                self._send_json(401, {"error": "unauthorized"})
+                return
+            if self.path == "/v1/agents":
+                # Real OpenBot GET /v1/agents returns {id, name, routines} only
+                listing = [
+                    {"id": a["id"], "name": a["name"], "routines": []}
+                    for a in state.agents.values()
+                    if a["id"] not in state.api_disabled
+                ]
+                self._send_json(200, listing)
+                return
+            if self.path.startswith("/v1/agents/") and self.path.endswith("/instructions"):
+                aid = self.path.split("/")[3]
+                if aid not in state.agents or aid in state.api_disabled:
+                    self._send_json(404, {"error": "missing"})
+                    return
+                ws = pathlib.Path(state.agents[aid]["workspacePath"])
+                fname = state.agents[aid].get("instructionFile", "AGENTS.md")
+                fpath = ws / fname
+                if not fpath.is_file():
+                    self._send_json(200, {"fileName": "AGENTS.md", "exists": False, "text": ""})
+                    return
+                text = fpath.read_text(encoding="utf-8")
+                self._send_json(200, {"fileName": fname, "exists": True, "text": text})
+                return
+            self._send_json(404, {"error": "not found"})
+
+        def do_POST(self) -> None:
+            if not self._auth():
+                self._send_json(401, {"error": "unauthorized"})
+                return
+            ctype = (self.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+            if ctype != "application/json":
+                self._send_json(415, {"error": "expected application/json"})
+                return
+            length = int(self.headers.get("content-length") or 0)
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            if not isinstance(body, dict):
+                self._send_json(400, {"error": "body must be JSON object"})
+                return
+            parts = self.path.split("/")
+            aid = parts[3]
+            if aid not in state.agents or aid in state.api_disabled:
+                self._send_json(404, {"error": "missing"})
+                return
+            if self.path.endswith("/profile"):
+                if aid in state.fail_profile_for:
+                    self._send_json(500, {"error": "injected profile error"})
+                    return
+                allowed = {"name", "title", "description"}
+                if not body or set(body) - allowed:
+                    self._send_json(400, {"error": "invalid or empty profile fields"})
+                    return
+                if "name" in body and (not isinstance(body["name"], str) or not body["name"].strip() or len(body["name"]) > 80):
+                    self._send_json(400, {"error": "name is invalid."})
+                    return
+                if "description" in body and (not isinstance(body["description"], str) or not body["description"].strip() or len(body["description"]) > 2000):
+                    self._send_json(400, {"error": "description is invalid."})
+                    return
+                if "title" in body and (not isinstance(body["title"], str) or len(body["title"]) > 120):
+                    self._send_json(400, {"error": "title is invalid."})
+                    return
+                for key in ("name", "title", "description"):
+                    if key in body:
+                        state.agents[aid][key] = body[key].strip()
+                state.write_db()
+                state.profile_updates.append({"agent_id": aid, **body})
+                agent_row = state.agents[aid]
+                self._send_json(
+                    200,
+                    {
+                        "id": agent_row["id"],
+                        "name": agent_row["name"],
+                        "title": agent_row["title"],
+                        "description": agent_row["description"],
+                    },
+                )
+                return
+            if self.path.endswith("/instructions"):
+                text = body.get("text")
+                if not isinstance(text, str) or len(text) > 32_000:
+                    self._send_json(400, {"error": "text is invalid or too long"})
+                    return
+                ws = pathlib.Path(state.agents[aid]["workspacePath"])
+                fname = state.agents[aid].get("instructionFile", "AGENTS.md")
+                fpath = ws / fname
+                current = fpath.read_text(encoding="utf-8") if fpath.is_file() else ""
+                if "expected" in body:
+                    if not isinstance(body["expected"], str):
+                        self._send_json(400, {"error": "expected must be a string"})
+                        return
+                    if body["expected"] != current:
+                        self._send_json(409, {"error": "instruction conflict"})
+                        return
+                fpath.write_text(text, encoding="utf-8")
+                state.instruction_updates.append({"agent_id": aid, "length": len(text)})
+                self._send_json(200, {"fileName": fname, "exists": True, "text": text})
+                return
+            self._send_json(404, {"error": "not found"})
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}"
+
+
+class FleetSyncSelftest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="fleet-sync-test-"))
+        self.shared = self.tmp / "OpenBot" / "Shared"
+        self.agents_root = self.tmp / "OpenBot" / "Agents"
+        self.openbot_config = self.tmp / "OpenBotConfig"
+        self.shared.mkdir(parents=True)
+        self.agents_root.mkdir(parents=True)
+        self.openbot_config.mkdir(parents=True)
+
+        self.fleet_repo = self.tmp / "openbot-fleet"
+        (self.fleet_repo / "directives" / "common.d").mkdir(parents=True)
+        (self.fleet_repo / "hosts").mkdir(parents=True)
+        (self.fleet_repo / "directives" / "common.d" / "00-base.md").write_text(
+            "# Standing Directives\n\n- Keep notes in `_my_agent_notes.md`.\n",
+            encoding="utf-8",
+        )
+        (self.fleet_repo / "directives" / "common.d" / "10-disabled.md").write_text(
+            "---\nenabled: false\nreason: disabled in test\n---\n\n# Disabled Block\n\n- Should not appear.\n",
+            encoding="utf-8",
+        )
+        subprocess.run(["git", "init", "-q"], cwd=str(self.fleet_repo), check=True)
+        subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(self.fleet_repo), check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.test"], cwd=str(self.fleet_repo), check=True)
+        subprocess.run(["git", "add", "."], cwd=str(self.fleet_repo), check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(self.fleet_repo), check=True)
+
+        self.state = FakeOpenBotState(self.agents_root, self.openbot_config)
+        self.state.add_agent(
+            "agent-alpha01",
+            "Alice",
+            "QA Engineer",
+            "Tests features thoroughly.",
+            "# Standing Directives\n\n- Old line.\n\n# Role Specifics: Alice\n\n- Always write reproduction steps.\n",
+        )
+        self.state.add_agent(
+            "agent-beta02",
+            "Bob",
+            "Planner",
+            "Plans releases.",
+            "Custom standalone instructions without split heading.\n",
+        )
+        self.state.write_db()
+
+        self.token = "selftest-token-value"
+        self.server, self.url = start_fake_api(self.state, self.token)
+        auto_dir = self.openbot_config / "automation"
+        auto_dir.mkdir(parents=True)
+        (auto_dir / "url").write_text(self.url + "\n", encoding="utf-8")
+        (auto_dir / "token").write_text(self.token + "\n", encoding="utf-8")
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def run_skill(self, *args: str, cwd: pathlib.Path | None = None) -> subprocess.CompletedProcess[str]:
+        env = dict(os.environ)
+        env["OPENBOT_SKILLKIT_PATH"] = str(REPO_ROOT / "lib")
+        env["OPENBOT_CONFIG_DIR"] = str(self.openbot_config)
+        env["OPENBOT_SHARED_DIR"] = str(self.shared)
+        return subprocess.run(
+            [sys.executable, str(SKILL_SCRIPT), *args],
+            env=env,
+            cwd=str(cwd or self.tmp),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+        )
+
+    def test_unit_helpers(self) -> None:
+        # split_agents_md ignores # Role Specifics inside nested (4-backtick) and tilde fenced blocks
+        doc = (
+            "# Common\n\n````markdown\n```python\n# Role Specifics: Inside Nested\n```\n"
+            "# Role Specifics: Still Nested\n````\n\n~~~text\n# Role Specifics: Tilde\n~~~\n\n"
+            "# Role Specifics: Real\n\n- Real bullet.\n"
+        )
+        mode, upper, role = ops.split_agents_md(doc)
+        self.assertEqual(mode, "composed")
+        self.assertIn("# Role Specifics: Still Nested", upper)
+        self.assertIn("# Role Specifics: Tilde", upper)
+        self.assertTrue(role.startswith("# Role Specifics: Real"))
+
+        # redact_lines masks full multiline PEM key bodies, not just BEGIN header
+        pem_hdr = "-----BEGIN " + "PRIVATE KEY-----"
+        pem_ftr = "-----END " + "PRIVATE KEY-----"
+        redacted = ops.redact_lines(["+ok", f"+{pem_hdr}", "+BASE64SECRETBODY==", f"+{pem_ftr}", "+after"])
+        self.assertEqual(redacted[0], "+ok")
+        self.assertTrue(all("REDACTED" in item for item in redacted[1:4]))
+        self.assertEqual(redacted[4], "+after")
+
+        # unclosed frontmatter with enabled: false + markdown raises FleetError
+        with self.assertRaises(ops.FleetError):
+            ops.parse_fragment("---\nenabled: false\n\n# Unclosed heading\n")
+
+        # resolve_fleet_repo does NOT scan sibling agent workspaces and blocks relative '..' escapes
+        ws_a = self.agents_root / "agent-a" / "developer" / "openbot-fleet"
+        (ws_a / "directives" / "common.d").mkdir(parents=True)
+        (ws_a / "hosts").mkdir(parents=True)
+        (ws_a / "directives" / "common.d" / "00-base.md").write_text("# Sibling\n", encoding="utf-8")
+
+        ws_b_skill = self.agents_root / "agent-b" / ".agents" / "skills" / "fleet-sync"
+        ws_b_skill.mkdir(parents=True)
+        resolved = ops.resolve_fleet_repo("developer/openbot-fleet", cwd=ws_b_skill)
+        self.assertNotEqual(resolved, ws_a.resolve())
+        with self.assertRaises(ops.FleetError):
+            ops.resolve_fleet_repo("../agent-a/developer/openbot-fleet", cwd=self.agents_root / "agent-b")
+
+    def test_setup_checks_local_scripts_prerequisite(self) -> None:
+        # Empty openbot_config missing openbot.db is rejected before local scripts check
+        empty_cfg = self.tmp / "NoDbConfig"
+        empty_cfg.mkdir(parents=True)
+        res_nodb = self.run_skill(
+            "setup",
+            "--shared-root",
+            str(self.shared),
+            "--fleet-repo-path",
+            str(self.fleet_repo),
+            "--host",
+            "alpha-host",
+            "--agents-root",
+            str(self.agents_root),
+            "--openbot-config",
+            str(empty_cfg),
+            "--json",
+        )
+        self.assertEqual(res_nodb.returncode, 2, res_nodb.stdout + res_nodb.stderr)
+        self.assertEqual(json.loads(res_nodb.stdout)["status"], "openbot_db_needed")
+
+        # DB exists but automation listener off
+        no_auto_cfg = self.tmp / "NoAutoConfig"
+        no_auto_cfg.mkdir(parents=True)
+        shutil.copy2(self.openbot_config / "openbot.db", no_auto_cfg / "openbot.db")
+        res = self.run_skill(
+            "setup",
+            "--shared-root",
+            str(self.shared),
+            "--fleet-repo-path",
+            str(self.fleet_repo),
+            "--host",
+            "alpha-host",
+            "--agents-root",
+            str(self.agents_root),
+            "--openbot-config",
+            str(no_auto_cfg),
+            "--json",
+        )
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertEqual(json.loads(res.stdout)["status"], "local_scripts_needed")
+
+        # Add a DB agent not exposed by /v1/agents (Local scripts off on Charlie)
+        self.state.add_agent("agent-charlie3", "Charlie", "Ops", "Runs ops.", "Standalone.\n")
+        self.state.api_disabled.add("agent-charlie3")
+        self.state.write_db()
+        res = self.run_skill(
+            "setup",
+            "--shared-root",
+            str(self.shared),
+            "--fleet-repo-path",
+            str(self.fleet_repo),
+            "--host",
+            "alpha-host",
+            "--agents-root",
+            str(self.agents_root),
+            "--openbot-config",
+            str(self.openbot_config),
+            "--json",
+        )
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        payload = json.loads(res.stdout)
+        self.assertEqual(payload["status"], "local_scripts_missing_on_agents")
+        self.assertEqual(payload["local_scripts"]["missing_agents"][0]["name"], "Charlie")
+
+        res = self.run_skill(
+            "setup",
+            "--shared-root",
+            str(self.shared),
+            "--fleet-repo-path",
+            str(self.fleet_repo),
+            "--host",
+            "alpha-host",
+            "--agents-root",
+            str(self.agents_root),
+            "--openbot-config",
+            str(self.openbot_config),
+            "--allow-partial-local-scripts",
+            "--json",
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_end_to_end_lifecycle(self) -> None:
+        res = self.run_skill("describe", "--json")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        desc = json.loads(res.stdout)
+        self.assertEqual(desc["name"], "fleet-sync")
+        self.assertEqual(desc["kind"], "capability")
+
+        # Gate without resolvable shared root exits 0 with shared_root_needed
+        res_gate_missing_root = self.run_skill("gate", "--dry-run", cwd=self.tmp)
+        self.assertEqual(res_gate_missing_root.returncode, 0, res_gate_missing_root.stderr)
+        self.assertEqual(json.loads(res_gate_missing_root.stdout.strip()), {"wakeAgent": True, "reason": "shared_root_needed"})
+
+        # Unconfigured verify returns EXIT_DIFF (3)
+        res_unconf = self.run_skill("verify", "--shared-root", str(self.shared), "--json")
+        self.assertEqual(res_unconf.returncode, 3, res_unconf.stdout)
+        self.assertEqual(json.loads(res_unconf.stdout)["status"], "not_verified")
+
+        res = self.run_skill(
+            "setup",
+            "--shared-root",
+            str(self.shared),
+            "--fleet-repo-path",
+            str(self.fleet_repo),
+            "--host",
+            "alpha-host",
+            "--agents-root",
+            str(self.agents_root),
+            "--openbot-config",
+            str(self.openbot_config),
+            "--dry-run",
+            "--json",
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        dry_setup = json.loads(res.stdout)
+        self.assertTrue(dry_setup["dry_run"])
+        self.assertFalse((self.shared / "openbot-config" / "skills" / "fleet-sync" / "config.json").exists())
+        self.assertFalse((self.shared / "openbot-config" / "skills" / "fleet-sync" / "manifest.json").exists())
+
+        res = self.run_skill(
+            "setup",
+            "--shared-root",
+            str(self.shared),
+            "--fleet-repo-path",
+            str(self.fleet_repo),
+            "--host",
+            "alpha-host",
+            "--agents-root",
+            str(self.agents_root),
+            "--openbot-config",
+            str(self.openbot_config),
+            "--json",
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+        res = self.run_skill("verify", "--shared-root", str(self.shared), "--json")
+        self.assertEqual(res.returncode, 3, res.stdout)
+        self.assertEqual(json.loads(res.stdout)["status"], "not_verified")
+
+        # Register --dry-run writes nothing
+        res_reg_dry = self.run_skill("register", "--shared-root", str(self.shared), "--dry-run", "--json")
+        self.assertEqual(res_reg_dry.returncode, 0, res_reg_dry.stdout + res_reg_dry.stderr)
+        self.assertTrue(json.loads(res_reg_dry.stdout)["dry_run"])
+        self.assertFalse((self.fleet_repo / "hosts" / "alpha-host").exists())
+
+        res = self.run_skill(
+            "register", "--shared-root", str(self.shared), "--dokploy-app", "alpha-app", "--commit", "--json"
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        reg = json.loads(res.stdout)
+        self.assertEqual(len(reg["agents"]), 2)
+        modes = {a["id"]: a["agents_md_mode"] for a in reg["agents"]}
+        self.assertEqual(modes["alice@alpha-host"], "composed")
+        self.assertEqual(modes["bob@alpha-host"], "standalone")
+        host_json = json.loads((self.fleet_repo / "hosts" / "alpha-host" / "host.json").read_text(encoding="utf-8"))
+        self.assertEqual(host_json.get("dokploy_app"), "alpha-app")
+
+        # Re-register without --force is refused with structured error
+        res_dup = self.run_skill("register", "--shared-root", str(self.shared), "--json")
+        self.assertEqual(res_dup.returncode, 1)
+        self.assertIn("error", json.loads(res_dup.stdout))
+
+        # Edit common.d in fleet + add host directives.d -> apply
+        (self.fleet_repo / "directives" / "common.d" / "00-base.md").write_text(
+            "# Standing Directives\n\n- Updated fleet-wide rule.\n",
+            encoding="utf-8",
+        )
+        host_dir_d = self.fleet_repo / "hosts" / "alpha-host" / "directives.d"
+        host_dir_d.mkdir(parents=True)
+        (host_dir_d / "10-host.md").write_text(
+            "# Host Rules\n\n- Alpha host extra rule.\n",
+            encoding="utf-8",
+        )
+        alice_profile = self.fleet_repo / "hosts" / "alpha-host" / "agents" / "alice" / "profile.json"
+        doc = json.loads(alice_profile.read_text(encoding="utf-8"))
+        doc["title"] = "Lead QA"
+        alice_profile.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+        # Verify detects drift (exit 3) before apply
+        res_v_drift = self.run_skill("verify", "--shared-root", str(self.shared), "--json")
+        self.assertEqual(res_v_drift.returncode, 3, res_v_drift.stdout)
+        v_drift = json.loads(res_v_drift.stdout)
+        self.assertEqual(v_drift["status"], "not_verified")
+        self.assertGreater(v_drift["drift_count"], 0)
+
+        # Dry-run lists exact per-agent changes & diff without modifying live state
+        inst_before = len(self.state.instruction_updates)
+        prof_before = len(self.state.profile_updates)
+        res_dry_json = self.run_skill("apply", "--shared-root", str(self.shared), "--dry-run", "--json")
+        self.assertEqual(res_dry_json.returncode, 0, res_dry_json.stdout + res_dry_json.stderr)
+        dry_payload = json.loads(res_dry_json.stdout)
+        self.assertTrue(dry_payload["dry_run"])
+        self.assertEqual(len(self.state.instruction_updates), inst_before)
+        self.assertEqual(len(self.state.profile_updates), prof_before)
+
+        res_dry_txt = self.run_skill("apply", "--shared-root", str(self.shared), "--dry-run")
+        self.assertEqual(res_dry_txt.returncode, 0, res_dry_txt.stdout + res_dry_txt.stderr)
+        self.assertIn("alice@alpha-host: would_apply [AGENTS.md, title]", res_dry_txt.stdout)
+        self.assertIn("title: 'QA Engineer' -> 'Lead QA'", res_dry_txt.stdout)
+        self.assertIn("+- Updated fleet-wide rule.", res_dry_txt.stdout)
+        self.assertIn("bob@alpha-host: would_apply [AGENTS.md]", res_dry_txt.stdout)
+        self.assertEqual(self.state.agents["agent-alpha01"]["title"], "QA Engineer")
+
+        # Unknown --agent fails cleanly
+        res_unknown = self.run_skill("apply", "--shared-root", str(self.shared), "--agent", "nonexistent", "--json")
+        self.assertEqual(res_unknown.returncode, 1)
+        self.assertIn("error", json.loads(res_unknown.stdout))
+
+        # Apply updates Alice (title + AGENTS.md, sending only title in /profile) and Bob (AGENTS.md)
+        updates_before = len(self.state.profile_updates)
+        res = self.run_skill("apply", "--shared-root", str(self.shared), "--json")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(len(self.state.profile_updates), updates_before + 1)
+        self.assertEqual(self.state.profile_updates[-1], {"agent_id": "agent-alpha01", "title": "Lead QA"})
+        alice_md = (self.agents_root / "agent-alpha01" / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("Updated fleet-wide rule.", alice_md)
+        self.assertIn("Alpha host extra rule.", alice_md)
+        self.assertNotIn("Disabled Block", alice_md)
+        self.assertIn("# Role Specifics: Alice", alice_md)
+        self.assertEqual(self.state.agents["agent-alpha01"]["title"], "Lead QA")
+
+        bob_md = (self.agents_root / "agent-beta02" / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertNotIn("Updated fleet-wide rule.", bob_md)
+        self.assertIn("Custom standalone instructions", bob_md)
+
+        res = self.run_skill("verify", "--shared-root", str(self.shared), "--json")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(json.loads(res.stdout)["status"], "verified")
+
+        gate_file = self.shared / "openbot-config" / "skills" / "fleet-sync" / "state" / "sync.json"
+        res = self.run_skill("gate", "--shared-root", str(self.shared), "--dry-run")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(res.stdout.strip()), {"wakeAgent": True, "reason": "first_run"})
+        self.assertFalse(gate_file.exists())
+
+        res = self.run_skill("gate", "--shared-root", str(self.shared))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(res.stdout.strip()), {"wakeAgent": True, "reason": "first_run"})
+        gate_before = gate_file.read_text(encoding="utf-8")
+
+        res = self.run_skill("gate", "--shared-root", str(self.shared), "--dry-run")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(res.stdout.strip()), {"wakeAgent": False, "reason": "unchanged"})
+        self.assertEqual(gate_file.read_text(encoding="utf-8"), gate_before)
+
+        # register --force preserves dokploy_app and --prune removes stale folders
+        stale_dir = self.fleet_repo / "hosts" / "alpha-host" / "agents" / "stale-ghost"
+        stale_dir.mkdir(parents=True)
+        (stale_dir / "profile.json").write_text(
+            json.dumps({"schema": 1, "slug": "stale-ghost", "name": "Ghost", "title": "", "description": "Old."}),
+            encoding="utf-8",
+        )
+        (stale_dir / "role.md").write_text("# Old\n", encoding="utf-8")
+
+        # Partial Local scripts off: CLAUDE.md file fallback + blocked profile update
+        self.state.add_agent(
+            "agent-delta04",
+            "Delta",
+            "Writer",
+            "Writes docs.",
+            "Original delta.\n",
+            filename="CLAUDE.md",
+        )
+        self.state.api_disabled.add("agent-delta04")
+        self.state.write_db()
+        res_force_reg = self.run_skill("register", "--shared-root", str(self.shared), "--force", "--prune", "--json")
+        self.assertEqual(res_force_reg.returncode, 0, res_force_reg.stdout + res_force_reg.stderr)
+        self.assertEqual(json.loads(res_force_reg.stdout)["pruned"], ["stale-ghost"])
+        self.assertFalse(stale_dir.exists())
+        host_json_after = json.loads((self.fleet_repo / "hosts" / "alpha-host" / "host.json").read_text(encoding="utf-8"))
+        self.assertEqual(host_json_after.get("dokploy_app"), "alpha-app")
+
+        delta_role = self.fleet_repo / "hosts" / "alpha-host" / "agents" / "delta" / "role.md"
+        self.assertTrue(delta_role.is_file())
+        delta_role.write_text("Updated delta role.\n", encoding="utf-8")
+        res_delta = self.run_skill("apply", "--shared-root", str(self.shared), "--agent", "delta", "--json")
+        self.assertEqual(res_delta.returncode, 0, res_delta.stdout + res_delta.stderr)
+        self.assertIn("Updated delta role.", (self.agents_root / "agent-delta04" / "CLAUDE.md").read_text(encoding="utf-8"))
+
+        # apply partial failure when instructions succeed via API and profile fails
+        self.state.fail_profile_for.add("agent-alpha01")
+        doc = json.loads(alice_profile.read_text(encoding="utf-8"))
+        doc["title"] = "Principal QA"
+        alice_profile.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+        alice_role = self.fleet_repo / "hosts" / "alpha-host" / "agents" / "alice" / "role.md"
+        orig_alice_role = alice_role.read_text(encoding="utf-8")
+        alice_role.write_text(orig_alice_role + "- Partial failure check.\n", encoding="utf-8")
+        res_partial = self.run_skill("apply", "--shared-root", str(self.shared), "--agent", "alice", "--json")
+        self.assertEqual(res_partial.returncode, 1)
+        self.assertEqual(json.loads(res_partial.stdout)["results"][0]["action"], "partial")
+        self.state.fail_profile_for.discard("agent-alpha01")
+        # Restore role & finish applying title cleanly
+        alice_role.write_text(orig_alice_role, encoding="utf-8")
+        self.assertEqual(self.run_skill("apply", "--shared-root", str(self.shared), "--agent", "alice", "--json").returncode, 0)
+
+        # Oversized > 32,000 char AGENTS.md fails pre-flight cleanly
+        saved_delta_role = delta_role.read_text(encoding="utf-8")
+        delta_role.write_text("x" * 32_100 + "\n", encoding="utf-8")
+        res_oversize = self.run_skill("apply", "--shared-root", str(self.shared), "--agent", "delta", "--json")
+        self.assertEqual(res_oversize.returncode, 1)
+        self.assertEqual(json.loads(res_oversize.stdout)["results"][0]["action"], "failed")
+        delta_role.write_text(saved_delta_role, encoding="utf-8")
+
+        # When title also drifted while Local scripts is off, pre-flight fails without writing CLAUDE.md
+        delta_role.write_text("Should not write partially.\n", encoding="utf-8")
+        delta_profile = self.fleet_repo / "hosts" / "alpha-host" / "agents" / "delta" / "profile.json"
+        ddoc = json.loads(delta_profile.read_text(encoding="utf-8"))
+        ddoc["title"] = "Editor"
+        delta_profile.write_text(json.dumps(ddoc, indent=2) + "\n", encoding="utf-8")
+        res_blocked = self.run_skill("apply", "--shared-root", str(self.shared), "--agent", "delta", "--json")
+        self.assertEqual(res_blocked.returncode, 1)
+        self.assertEqual(json.loads(res_blocked.stdout)["results"][0]["action"], "failed")
+        self.assertNotIn("Should not write partially", (self.agents_root / "agent-delta04" / "CLAUDE.md").read_text(encoding="utf-8"))
+
+        # Live change -> capture --dry-run -> capture description/role/title/name
+        self.state.agents["agent-alpha01"]["description"] = "Captured live description."
+        self.state.agents["agent-alpha01"]["title"] = "Staff QA"
+        self.state.agents["agent-alpha01"]["name"] = "Alice Ren"
+        (self.agents_root / "agent-alpha01" / "AGENTS.md").write_text(
+            "# Common\n\n# Role Specifics: Alice\n\n- Captured role edit.\n",
+            encoding="utf-8",
+        )
+        self.state.write_db()
+        res_cap_dry = self.run_skill("capture", "--shared-root", str(self.shared), "--agent", "alice", "--dry-run")
+        self.assertEqual(res_cap_dry.returncode, 0, res_cap_dry.stdout + res_cap_dry.stderr)
+        self.assertIn("would_capture", res_cap_dry.stdout)
+        self.assertNotEqual(json.loads(alice_profile.read_text(encoding="utf-8"))["description"], "Captured live description.")
+
+        res = self.run_skill("capture", "--shared-root", str(self.shared), "--agent", "alice", "--json")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        captured_profile = json.loads(alice_profile.read_text(encoding="utf-8"))
+        self.assertEqual(captured_profile["description"], "Captured live description.")
+        self.assertEqual(captured_profile["title"], "Staff QA")
+        self.assertEqual(captured_profile["name"], "Alice Ren")
+        self.assertIn("- Captured role edit.", alice_role.read_text(encoding="utf-8"))
+
+        # capture refuses composed -> standalone without --allow-standalone, allows with --allow-standalone
+        (self.agents_root / "agent-alpha01" / "AGENTS.md").write_text(
+            "# No Role Specifics Heading\n\n- Flat instructions.\n", encoding="utf-8"
+        )
+        res_no_std = self.run_skill("capture", "--shared-root", str(self.shared), "--agent", "alice", "--json")
+        self.assertEqual(res_no_std.returncode, 1)
+        res_std = self.run_skill(
+            "capture", "--shared-root", str(self.shared), "--agent", "alice", "--allow-standalone", "--json"
+        )
+        self.assertEqual(res_std.returncode, 0, res_std.stdout + res_std.stderr)
+        self.assertEqual(json.loads(alice_profile.read_text(encoding="utf-8"))["agents_md_mode"], "standalone")
+
+        # capture --include-common refuses when directives/common.d/ exists
+        res_inc = self.run_skill(
+            "capture", "--shared-root", str(self.shared), "--agent", "alice", "--include-common", "--json"
+        )
+        self.assertEqual(res_inc.returncode, 1)
+        self.assertIn("error", json.loads(res_inc.stdout))
+
+        # Unregister requires --yes (without --yes it stays dry-run)
+        res_unreg_dry = self.run_skill("unregister", "--shared-root", str(self.shared), "--json")
+        self.assertEqual(res_unreg_dry.returncode, 0, res_unreg_dry.stdout)
+        self.assertTrue(json.loads(res_unreg_dry.stdout)["dry_run"])
+        self.assertTrue((self.fleet_repo / "hosts" / "alpha-host").exists())
+
+        res = self.run_skill("unregister", "--shared-root", str(self.shared), "--yes", "--json")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertFalse((self.fleet_repo / "hosts" / "alpha-host").exists())
+        self.assertTrue((self.agents_root / "agent-alpha01" / "AGENTS.md").is_file())
+
+        # Uninstall --dry-run keeps files, --yes removes only skill data
+        res_uninst_dry = self.run_skill("uninstall", "--shared-root", str(self.shared), "--dry-run", "--json")
+        self.assertEqual(res_uninst_dry.returncode, 0, res_uninst_dry.stdout + res_uninst_dry.stderr)
+        uninst_dry = json.loads(res_uninst_dry.stdout)
+        self.assertTrue(uninst_dry["dry_run"])
+        self.assertFalse(uninst_dry["removed"])
+        self.assertTrue((self.shared / "openbot-config" / "skills" / "fleet-sync").exists())
+
+        res = self.run_skill("uninstall", "--shared-root", str(self.shared), "--yes", "--json")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertFalse((self.shared / "openbot-config" / "skills" / "fleet-sync").exists())
+
+
+if __name__ == "__main__":
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(FleetSyncSelftest)
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    raise SystemExit(0 if result.wasSuccessful() else 1)
