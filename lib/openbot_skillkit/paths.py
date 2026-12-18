@@ -167,19 +167,28 @@ def openbot_user_data_dirs(
         return [expand(override)]
 
     plat = (platform_name or sys.platform).lower()
-    home_dir = home if home is not None else Path.home()
+    home_dir: Path | None
+    if home is not None:
+        home_dir = home
+    else:
+        try:
+            home_dir = Path.home()
+        except RuntimeError:
+            home_dir = None
     candidates: list[Path] = []
-    if plat == "darwin":
+    if plat == "darwin" and home_dir is not None:
         candidates.append(home_dir / "Library" / "Application Support" / "OpenBot")
     elif plat.startswith("win"):
         appdata = env.get("APPDATA", "").strip()
         if appdata:
             candidates.append(expand(appdata) / "OpenBot")
-        candidates.append(home_dir / "AppData" / "Roaming" / "OpenBot")
+        if home_dir is not None:
+            candidates.append(home_dir / "AppData" / "Roaming" / "OpenBot")
     xdg = env.get("XDG_CONFIG_HOME", "").strip()
     if xdg:
         candidates.append(expand(xdg) / "OpenBot")
-    candidates.append(home_dir / ".config" / "OpenBot")
+    if home_dir is not None:
+        candidates.append(home_dir / ".config" / "OpenBot")
 
     unique: list[Path] = []
     seen: set[str] = set()

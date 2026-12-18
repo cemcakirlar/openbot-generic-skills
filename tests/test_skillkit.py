@@ -185,6 +185,15 @@ class PathsTests(unittest.TestCase):
                 ("generic-box", "hostname"),
             )
 
+    def test_openbot_user_data_dirs_handles_missing_home(self) -> None:
+        with mock.patch.object(pathlib.Path, "home", side_effect=RuntimeError("no home")):
+            self.assertEqual(paths.openbot_user_data_dirs(environ={}, platform_name="win32"), [])
+            appdata = str(self.tmp / "AppData")
+            found = paths.openbot_user_data_dirs(
+                environ={"APPDATA": appdata}, platform_name="win32"
+            )
+            self.assertEqual(found, [pathlib.Path(appdata) / "OpenBot"])
+
 
 class FilesTests(unittest.TestCase):
     def setUp(self) -> None:

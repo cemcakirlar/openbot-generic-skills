@@ -258,11 +258,28 @@ class FleetSyncSelftest(unittest.TestCase):
         self.server.server_close()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def run_skill(self, *args: str, cwd: pathlib.Path | None = None) -> subprocess.CompletedProcess[str]:
+    def run_skill(
+        self,
+        *args: str,
+        cwd: pathlib.Path | None = None,
+        shared_env: bool = True,
+        isolate_home: bool = False,
+    ) -> subprocess.CompletedProcess[str]:
         env = dict(os.environ)
         env["OPENBOT_SKILLKIT_PATH"] = str(REPO_ROOT / "lib")
         env["OPENBOT_CONFIG_DIR"] = str(self.openbot_config)
-        env["OPENBOT_SHARED_DIR"] = str(self.shared)
+        if shared_env:
+            env["OPENBOT_SHARED_DIR"] = str(self.shared)
+        else:
+            for key in ("OPENBOT_SHARED_DIR", "OPENBOT_HOME", "OPENBOT_SKILLS_HOME"):
+                env.pop(key, None)
+        if isolate_home:
+            empty_home = self.tmp / "empty-home"
+            empty_home.mkdir(exist_ok=True)
+            env["HOME"] = str(empty_home)
+            env["USERPROFILE"] = str(empty_home)
+            env["HOMEDRIVE"] = ""
+            env["HOMEPATH"] = ""
         return subprocess.run(
             [sys.executable, str(SKILL_SCRIPT), *args],
             env=env,
@@ -466,7 +483,13 @@ class FleetSyncSelftest(unittest.TestCase):
         self.assertEqual(desc["kind"], "capability")
 
         # Gate without resolvable shared root exits 0 with shared_root_needed
-        res_gate_missing_root = self.run_skill("gate", "--dry-run", cwd=self.tmp)
+        res_gate_missing_root = self.run_skill(
+            "gate",
+            "--dry-run",
+            cwd=self.openbot_config,
+            shared_env=False,
+            isolate_home=True,
+        )
         self.assertEqual(res_gate_missing_root.returncode, 0, res_gate_missing_root.stderr)
         self.assertEqual(json.loads(res_gate_missing_root.stdout.strip()), {"wakeAgent": True, "reason": "shared_root_needed"})
 
