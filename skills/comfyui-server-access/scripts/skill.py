@@ -27,7 +27,7 @@ from skillkit_bootstrap import SkillkitUnavailable, load_skillkit  # noqa: E402
 
 REQUIRED_SKILLKIT_API = 1
 try:
-    _SKILLKIT = load_skillkit(HERE, sys.argv[1:], required_api=REQUIRED_SKILLKIT_API)
+    _SKILLKIT = load_skillkit(HERE, sys.argv[1:], required_api=REQUIRED_SKILLKIT_API, required_modules=("audit",))
 except SkillkitUnavailable as exc:
     for _stream in (sys.stdout, sys.stderr):
         _reconfigure = getattr(_stream, "reconfigure", None)
@@ -43,6 +43,7 @@ except SkillkitUnavailable as exc:
     raise SystemExit(2)
 
 from openbot_skillkit import (  # noqa: E402
+    audit,
     config as skill_config,
     console,
     env,
@@ -54,7 +55,7 @@ from openbot_skillkit import (  # noqa: E402
 from openbot_skillkit.integrations import comfyui  # noqa: E402
 
 SLUG = "comfyui-server-access"
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 SUMMARY = (
     "Talk to any ComfyUI server over HTTP and WebSocket: health, verbatim API "
     "workflow execution, progress tracking, history/media fetch, uploads, "
@@ -1117,9 +1118,10 @@ def build_parser() -> console.Parser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     console.configure_stdio()
+    raw = list(argv) if argv is not None else sys.argv[1:]
     parser = build_parser()
-    args = parser.parse_args(list(argv) if argv is not None else None)
-    return int(args.func(args))
+    args = parser.parse_args(raw)
+    return audit.run_audited(SLUG, args, raw)
 
 
 if __name__ == "__main__":

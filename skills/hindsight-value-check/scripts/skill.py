@@ -27,7 +27,7 @@ from skillkit_bootstrap import SkillkitUnavailable, load_skillkit  # noqa: E402
 
 REQUIRED_SKILLKIT_API = 1
 try:
-    _SKILLKIT = load_skillkit(HERE, sys.argv[1:], required_api=REQUIRED_SKILLKIT_API)
+    _SKILLKIT = load_skillkit(HERE, sys.argv[1:], required_api=REQUIRED_SKILLKIT_API, required_modules=("audit",))
 except SkillkitUnavailable as exc:
     for _stream in (sys.stdout, sys.stderr):
         _reconfigure = getattr(_stream, "reconfigure", None)
@@ -43,6 +43,7 @@ except SkillkitUnavailable as exc:
     raise SystemExit(2)
 
 from openbot_skillkit import (  # noqa: E402
+    audit as audit_log,
     config as skill_config,
     console,
     env,
@@ -64,7 +65,7 @@ import render  # noqa: E402
 import value_config as vc  # noqa: E402
 
 SLUG = "hindsight-value-check"
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 SUMMARY = (
     "Run the fixed Hindsight memory quality, cost and stale-fact audit with "
     "golden retrieval questions, freshness traps, stale-claim scanning, "
@@ -805,9 +806,10 @@ def build_parser() -> console.Parser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     console.configure_stdio()
+    raw = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
-    args = parser.parse_args(None if argv is None else list(argv))
-    return int(args.func(args))
+    args = parser.parse_args(raw)
+    return audit_log.run_audited(SLUG, args, raw)
 
 
 if __name__ == "__main__":

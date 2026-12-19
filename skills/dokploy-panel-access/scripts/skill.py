@@ -24,7 +24,7 @@ from skillkit_bootstrap import SkillkitUnavailable, load_skillkit  # noqa: E402
 
 REQUIRED_SKILLKIT_API = 1
 try:
-    _SKILLKIT = load_skillkit(HERE, sys.argv[1:], required_api=REQUIRED_SKILLKIT_API)
+    _SKILLKIT = load_skillkit(HERE, sys.argv[1:], required_api=REQUIRED_SKILLKIT_API, required_modules=("audit",))
 except SkillkitUnavailable as exc:
     for _stream in (sys.stdout, sys.stderr):
         _reconfigure = getattr(_stream, "reconfigure", None)
@@ -40,6 +40,7 @@ except SkillkitUnavailable as exc:
     raise SystemExit(2)
 
 from openbot_skillkit import (  # noqa: E402
+    audit,
     config as skill_config,
     console,
     env,
@@ -52,7 +53,7 @@ from openbot_skillkit import (  # noqa: E402
 from openbot_skillkit.integrations.dokploy import api_from_config, valid_endpoint  # noqa: E402
 
 SLUG = "dokploy-panel-access"
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 DEFAULTS = {"panel_url": "", "api_key_env": "DOKPLOY_API_KEY"}
 PROMPTS = {
     "panel_url": "the Dokploy panel address, for example https://dokploy.example.com",
@@ -637,9 +638,10 @@ def build_parser() -> console.Parser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     console.configure_stdio()
+    raw = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
-    args = parser.parse_args(None if argv is None else list(argv))
-    return int(args.func(args))
+    args = parser.parse_args(raw)
+    return audit.run_audited(SLUG, args, raw)
 
 
 if __name__ == "__main__":

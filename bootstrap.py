@@ -75,6 +75,7 @@ try:
     from openbot_skillkit import (  # noqa: E402
         SKILLKIT_API,
         __version__ as SKILLKIT_VERSION,
+        audit as audit_mod,
         config as skill_config,
         console,
         gates,
@@ -93,7 +94,7 @@ import doctor as doctor_mod  # noqa: E402
 
 
 SLUG = "openbot-generic-skills"
-VERSION = "1.1.3"
+VERSION = "1.2.0"
 SUMMARY = (
     "Set up the shared openbot_skillkit on this host, report repository readiness "
     "with the skill catalog and recommended install order, and wait for the owner "
@@ -105,6 +106,7 @@ COMMANDS = {
     "status": "read-only readiness check with library, setup state and skill catalog",
     "gate": "deterministic wake decision: missing or stale setup or changed repo state",
     "doctor": "genericness and portability gate for repository files and host config leakage",
+    "audit": "query the secret-redacted skill and bootstrap command audit log",
     "catalog": "list skills in this repo in recommended install order as a described table",
     "availability": "show repo skills as a described table with what is installed, missing or different in this workspace",
     "install-guide": "print the OpenBot local skill tool steps for a repo skill without copying files",
@@ -125,6 +127,7 @@ KNOWN_COMMANDS = (
     "status",
     "gate",
     "doctor",
+    "audit",
     "catalog",
     "availability",
     "install-guide",
@@ -1429,6 +1432,30 @@ def cmd_doctor(args: Any) -> int:
     return console.EXIT_OK if payload["ok"] else console.EXIT_ERROR
 
 
+def cmd_audit(args: Any) -> int:
+    try:
+        log_path, entries = audit_mod.read_records(
+            shared_root=args.shared_root,
+            skill=args.skill or None,
+            command=args.entry_command or None,
+            since=args.since or None,
+            limit=int(args.limit),
+            failed_only=bool(args.failed_only),
+        )
+    except paths.PathError as exc:
+        return console.emit_shared_root_ask(args.json, "audit", exc)
+    except ValueError as exc:
+        return console.emit_invalid(args.json, "since", str(exc))
+    payload = {
+        "ok": True,
+        "log_path": str(log_path),
+        "count": len(entries),
+        "entries": entries,
+    }
+    console.emit(args.json, payload, audit_mod.render_table(log_path, entries))
+    return console.EXIT_OK
+
+
 def cmd_verify(args: Any) -> int:
     try:
         paths.shared_root(args.shared_root)
@@ -1569,6 +1596,15 @@ def build_parser() -> console.Parser:
     _add_shared_args(child)
     child.set_defaults(func=cmd_doctor)
 
+    child = sub.add_parser("audit", help=COMMANDS["audit"])
+    child.add_argument("--skill", default="", help="filter by skill slug (or openbot-generic-skills)")
+    child.add_argument("--entry-command", default="", help="filter by recorded command name")
+    child.add_argument("--since", default="", help="lookback window (e.g. 30m, 2h, 7d, or ISO-8601)")
+    child.add_argument("--limit", type=int, default=50, help="maximum entries to return (newest first)")
+    child.add_argument("--failed-only", action="store_true", help="show only non-zero exit codes")
+    _add_shared_args(child)
+    child.set_defaults(func=cmd_audit)
+
     child = sub.add_parser("catalog", help=COMMANDS["catalog"])
     child.add_argument("--json", action="store_true")
     child.set_defaults(func=cmd_catalog)
@@ -1621,7 +1657,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         raw = ["setup", *raw]
     parser = build_parser()
     args = parser.parse_args(raw)
-    return int(args.func(args))
+    return audit_mod.run_audited(SLUG, args, raw)
 
 
 if __name__ == "__main__":

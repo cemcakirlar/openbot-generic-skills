@@ -90,7 +90,7 @@ without needing per-skill instructions:
    Never run `create_skill` or `revise_skill` before the owner confirms, and
    run `refresh-guide` right away once approved.
 - Repository commands follow the same contract as skills: `describe`, `setup`
-  (default), `status`, `gate`, `doctor`, `catalog`, `availability`,
+  (default), `status`, `gate`, `doctor`, `audit`, `catalog`, `availability`,
   `install-guide`, `refresh-guide`, `verify`, `uninstall`, `selftest`. Use
   `--json` on commands that support it for machine-readable output.
 - `python3 bootstrap.py status` is read-only and reports the shared install,

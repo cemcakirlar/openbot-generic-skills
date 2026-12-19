@@ -224,6 +224,7 @@ def load_skillkit(
     argv: Sequence[str] | None = None,
     *,
     required_api: int = 1,
+    required_modules: Sequence[str] = (),
     environ: Mapping[str, str] | None = None,
     home: str | os.PathLike[str] | None = None,
 ) -> dict[str, Any]:
@@ -339,6 +340,40 @@ def load_skillkit(
             {
                 "status": "skillkit_incompatible",
                 "reason": "api_mismatch",
+                "ask": ask,
+                "recovery": _recovery("incompatible", options),
+                "path": lib_text,
+                "source": source,
+                "required_api": required_api,
+                "found_api": found_api,
+                "shared_hint": shared_hint,
+                "searched": checked,
+            }
+        )
+
+    missing_modules: list[str] = []
+    for mod_name in required_modules:
+        try:
+            importlib.import_module(f"{PACKAGE}.{mod_name}")
+        except Exception:
+            missing_modules.append(mod_name)
+    if missing_modules:
+        options = _recovery_options(
+            "incompatible",
+            shared_hint,
+            required_api=required_api,
+            repo_config=repo_config,
+        )
+        missing_text = ", ".join(missing_modules)
+        ask = _ask(
+            f"{PACKAGE} at {lib_text} is missing required module(s): {missing_text}",
+            options,
+        )
+        raise SkillkitUnavailable(
+            {
+                "status": "skillkit_incompatible",
+                "reason": "missing_module",
+                "missing_modules": missing_modules,
                 "ask": ask,
                 "recovery": _recovery("incompatible", options),
                 "path": lib_text,

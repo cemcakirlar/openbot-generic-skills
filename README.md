@@ -31,6 +31,7 @@ openbot-generic-skills/
 │   ├── git_ops.py                   # safe ff-only pulls, index checks, and scoped commits
 │   ├── directives.py                # frontmatter, strict templates, and skills-lock helpers
 │   ├── uninstall.py                 # safe per-skill data folder removal
+│   ├── audit.py                     # secret-redacted rotating JSONL command audit log
 │   ├── install.py                   # install/status the host shared copy
 │   └── integrations/                # dokploy.py, hindsight.py, openbot.py, and comfyui.py clients
 ├── skills/

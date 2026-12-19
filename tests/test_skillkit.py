@@ -31,6 +31,7 @@ for _path in (LIB_DIR, REPO_ROOT):
 
 import bootstrap as repo_bootstrap  # noqa: E402
 from openbot_skillkit import (  # noqa: E402
+    audit,
     config,
     console,
     directives,
@@ -1311,6 +1312,7 @@ class InstallTests(unittest.TestCase):
                 "status",
                 "gate",
                 "doctor",
+                "audit",
                 "catalog",
                 "availability",
                 "install-guide",
@@ -1427,13 +1429,13 @@ class InstallTests(unittest.TestCase):
         proc = run("availability", "--workspace", str(availability_workspace))
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("| # | Skill | Version | Install state | Description |", proc.stdout)
-        self.assertIn("| 1 | dokploy-panel-access | 2.0.0 | installed, behind/differs from repo (refresh to update)", proc.stdout)
-        self.assertIn("| 2 | dokploy-openbot-setup | 1.2.0 | not installed |", proc.stdout)
-        self.assertIn("| 3 | hindsight-setup | 1.0.0 | not installed |", proc.stdout)
-        self.assertIn("| 4 | hindsight-memory | 1.1.1 | not installed |", proc.stdout)
-        self.assertIn("| 5 | hindsight-value-check | 1.0.0 | not installed |", proc.stdout)
-        self.assertIn("| 6 | fleet-sync | 2.3.0 | not installed |", proc.stdout)
-        self.assertIn("| 7 | comfyui-server-access | 1.0.0 | not installed |", proc.stdout)
+        self.assertIn("| 1 | dokploy-panel-access | 2.0.1 | installed, behind/differs from repo (refresh to update)", proc.stdout)
+        self.assertIn("| 2 | dokploy-openbot-setup | 1.2.1 | not installed |", proc.stdout)
+        self.assertIn("| 3 | hindsight-setup | 1.0.1 | not installed |", proc.stdout)
+        self.assertIn("| 4 | hindsight-memory | 1.1.2 | not installed |", proc.stdout)
+        self.assertIn("| 5 | hindsight-value-check | 1.0.1 | not installed |", proc.stdout)
+        self.assertIn("| 6 | fleet-sync | 2.3.1 | not installed |", proc.stdout)
+        self.assertIn("| 7 | comfyui-server-access | 1.0.1 | not installed |", proc.stdout)
         self.assertIn("other installed skills outside this repo:", proc.stdout)
         self.assertIn("| some-other-skill | 1 |", proc.stdout)
         self.assertNotIn("dokploy-panel-access, hindsight", proc.stdout)
@@ -1468,13 +1470,13 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("skill install method: OpenBot local skill tools only", proc.stdout)
         self.assertIn("| # | Skill | Version | Description |", proc.stdout)
-        self.assertIn("| 1 | dokploy-panel-access | 2.0.0 |", proc.stdout)
-        self.assertIn("| 2 | dokploy-openbot-setup | 1.2.0 |", proc.stdout)
-        self.assertIn("| 3 | hindsight-setup | 1.0.0 |", proc.stdout)
-        self.assertIn("| 4 | hindsight-memory | 1.1.1 |", proc.stdout)
-        self.assertIn("| 5 | hindsight-value-check | 1.0.0 |", proc.stdout)
-        self.assertIn("| 6 | fleet-sync | 2.3.0 |", proc.stdout)
-        self.assertIn("| 7 | comfyui-server-access | 1.0.0 |", proc.stdout)
+        self.assertIn("| 1 | dokploy-panel-access | 2.0.1 |", proc.stdout)
+        self.assertIn("| 2 | dokploy-openbot-setup | 1.2.1 |", proc.stdout)
+        self.assertIn("| 3 | hindsight-setup | 1.0.1 |", proc.stdout)
+        self.assertIn("| 4 | hindsight-memory | 1.1.2 |", proc.stdout)
+        self.assertIn("| 5 | hindsight-value-check | 1.0.1 |", proc.stdout)
+        self.assertIn("| 6 | fleet-sync | 2.3.1 |", proc.stdout)
+        self.assertIn("| 7 | comfyui-server-access | 1.0.1 |", proc.stdout)
         self.assertIn("install-guide <slug>", proc.stdout)
         self.assertIn("refresh-guide <slug>", proc.stdout)
         self.assertIn("repo url:", proc.stdout)
@@ -2160,6 +2162,208 @@ class OpenBotIntegrationTests(unittest.TestCase):
         (auto / "url").write_text("https://example.test:4321/\n", encoding="utf-8")
         with self.assertRaises(openbot_api.OpenBotError):
             openbot_api.read_automation_connection(cfg, environ={})
+
+
+class AuditTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="skillkit-audit-")
+        self.tmp = pathlib.Path(self._tmp.name)
+        self.shared = self.tmp / "Shared"
+        self.shared.mkdir(parents=True)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_redact_argv_masks_flags_urls_and_values(self) -> None:
+        fake_key = "sk-" + "1234567890abcdefghijklmnop"
+        raw = [
+            "setup",
+            "--token", "my-secret-value",
+            "--api-key=super-secret-key",
+            "--header", "Authorization: Bearer abcdefghijklmnop",
+            "--claim-stdin",
+            "--name", "demo-host",
+            "--api-key-env", "MY_API_KEY_ENV",
+            "--pass", "shortpw",
+            "payload=https://user:pass@example.test/api?token=short123",
+            fake_key,
+            "--json",
+        ]
+        redacted = audit.redact_argv(raw)
+        joined = " ".join(redacted)
+        for leak in ("my-secret-value", "super-secret-key", "abcdefghijklmnop", "shortpw", "user:pass", "short123", fake_key):
+            self.assertNotIn(leak, joined)
+        self.assertIn("--token [REDACTED]", joined)
+        self.assertIn("--api-key=[REDACTED]", joined)
+        self.assertIn("--claim-stdin --name demo-host", joined)
+        self.assertIn("--api-key-env MY_API_KEY_ENV", joined)
+        self.assertIn("--pass [REDACTED]", joined)
+        self.assertIn("https://example.test/api?token=[REDACTED]", joined)
+        self.assertIn("--json", redacted)
+
+    def test_detect_agent_id_from_workspace(self) -> None:
+        ws = self.tmp / "Agents" / "agent-sample" / "developer"
+        ws.mkdir(parents=True)
+        self.assertEqual(audit.detect_agent_id(ws), "agent-sample")
+        self.assertEqual(audit.detect_agent_id(self.tmp), "")
+
+    def test_append_rotate_filter_and_disable(self) -> None:
+        ok = audit.append_record(
+            {
+                "ts": "2026-12-19T00:00:00.000Z",
+                "skill": "fleet-sync",
+                "command": "register",
+                "argv": ["register", "--commit"],
+                "agent": "agent-sample",
+                "dry_run": False,
+                "exit_code": 0,
+                "status": "ok",
+                "duration_ms": 12,
+            },
+            shared_root=self.shared,
+            max_bytes=200,
+            backups=2,
+        )
+        self.assertTrue(ok)
+        ok2 = audit.append_record(
+            {
+                "ts": "2026-12-19T00:01:00.000Z",
+                "skill": "fleet-sync",
+                "command": "status",
+                "argv": ["status"],
+                "agent": "agent-sample",
+                "dry_run": False,
+                "exit_code": 0,
+                "status": "ok",
+                "duration_ms": 5,
+            },
+            shared_root=self.shared,
+            max_bytes=200,
+            backups=2,
+        )
+        self.assertTrue(ok2)
+        ok3 = audit.append_record(
+            {
+                "ts": "2026-12-19T00:02:00.000Z",
+                "skill": "dokploy-openbot-setup",
+                "command": "create",
+                "argv": ["create", "--name", "demo"],
+                "agent": "agent-sample",
+                "dry_run": False,
+                "exit_code": 1,
+                "status": "error",
+                "duration_ms": 40,
+            },
+            shared_root=self.shared,
+            max_bytes=200,
+            backups=2,
+        )
+        self.assertTrue(ok3)
+
+        log_path, all_entries = audit.read_records(shared_root=self.shared)
+        self.assertEqual(log_path, self.shared / "openbot-config" / "logs" / "audit.jsonl")
+        self.assertTrue((log_path.parent / "audit.jsonl.1").is_file())
+        self.assertFalse((log_path.parent / "audit.jsonl.3").exists())
+        self.assertEqual(len(all_entries), 3)
+        self.assertEqual(all_entries[0]["command"], "create")
+
+        # Corrupt non-numeric exit_code must not crash failed_only filtering
+        with log_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": "2026-12-19T00:03:00.000Z", "skill": "x", "command": "bad", "exit_code": "oops"}) + "\n")
+
+        _, failed = audit.read_records(shared_root=self.shared, failed_only=True)
+        self.assertEqual([e["command"] for e in failed], ["bad", "create"])
+
+        _, filtered = audit.read_records(shared_root=self.shared, skill="fleet-sync", command="register")
+        self.assertEqual(len(filtered), 1)
+
+        # Disabled via env skips writes cleanly
+        with mock.patch.dict(os.environ, {audit.ENV_AUDIT_LOG: "0"}):
+            self.assertFalse(audit.append_record({"command": "noop"}, shared_root=self.shared))
+
+        # Invalid --since raises ValueError
+        with self.assertRaises(ValueError):
+            audit.parse_since("not-a-duration")
+
+    def test_run_audited_skips_meta_and_records_errors(self) -> None:
+        import argparse
+
+        def ok_fn(_args: argparse.Namespace) -> int:
+            return 0
+
+        def boom_fn(_args: argparse.Namespace) -> int:
+            raise RuntimeError("failed token=my-hidden-token-value")
+
+        ns_meta = argparse.Namespace(command="describe", shared_root=str(self.shared), dry_run=False, func=ok_fn)
+        self.assertEqual(audit.run_audited("demo", ns_meta, ["describe"]), 0)
+        _, entries = audit.read_records(shared_root=self.shared)
+        self.assertEqual(entries, [])
+
+        ns_err = argparse.Namespace(command="apply", shared_root=str(self.shared), dry_run=True, func=boom_fn)
+        with self.assertRaises(RuntimeError):
+            audit.run_audited("demo", ns_err, ["apply", "--dry-run", "--token", "secret123"])
+        _, entries = audit.read_records(shared_root=self.shared)
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["status"], "error")
+        self.assertTrue(entries[0]["dry_run"])
+        self.assertNotIn("secret123", json.dumps(entries[0]))
+        self.assertNotIn("my-hidden-token-value", json.dumps(entries[0]))
+
+    def test_bootstrap_audit_command(self) -> None:
+        env_map = {**os.environ, "OPENBOT_SHARED_DIR": str(self.shared)}
+        subprocess.run(
+            [sys.executable, str(REPO_ROOT / "bootstrap.py"), "status", "--shared-root", str(self.shared), "--json"],
+            env=env_map,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        proc = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "bootstrap.py"), "audit", "--shared-root", str(self.shared), "--json"],
+            env=env_map,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["count"], 1)
+        self.assertEqual(payload["entries"][0]["command"], "status")
+
+    def test_skillkit_bootstrap_checks_required_modules(self) -> None:
+        boot_path = REPO_ROOT / "skills" / "fleet-sync" / "scripts" / "skillkit_bootstrap.py"
+        fake_lib = self.tmp / "fake-lib"
+        pkg = fake_lib / "openbot_skillkit"
+        pkg.mkdir(parents=True)
+        (pkg / "__init__.py").write_text("SKILLKIT_API = 1\n__version__ = '1.0.0'\n", encoding="utf-8")
+        # Run in subprocess so sys.modules isn't polluted
+        script = "\n".join(
+            [
+                "import importlib.util, json, os",
+                "spec = importlib.util.spec_from_file_location('b', os.environ['BOOT_PATH'])",
+                "mod = importlib.util.module_from_spec(spec)",
+                "spec.loader.exec_module(mod)",
+                "try:",
+                "    mod.load_skillkit(os.environ['TARGET_SCRIPT'], [], required_api=1, required_modules=('audit',))",
+                "except mod.SkillkitUnavailable as exc:",
+                "    print(json.dumps(exc.payload))",
+            ]
+        )
+        env_map = {
+            **os.environ,
+            "BOOT_PATH": str(boot_path),
+            "TARGET_SCRIPT": str(self.tmp / "x.py"),
+            "OPENBOT_SKILLKIT_PATH": str(fake_lib),
+        }
+        proc = subprocess.run([sys.executable, "-c", script], env=env_map, capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertEqual(payload["status"], "skillkit_incompatible")
+        self.assertEqual(payload["reason"], "missing_module")
+        self.assertEqual(payload["missing_modules"], ["audit"])
 
 
 if __name__ == "__main__":

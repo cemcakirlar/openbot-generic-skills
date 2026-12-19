@@ -27,6 +27,7 @@ in `lib/openbot_skillkit/` or `lib/openbot_skillkit/integrations/`:
   - `directives.py`: optional frontmatter parsing, strict template rendering,
     alphabetical fragment traversal, and `.openbot/skills-lock.json` inspection.
   - `uninstall.py`: safe per-skill data folder removal.
+  - `audit.py`: secret-redacted, rotating JSONL command audit log.
   - `install.py`: install/status for the host shared copy.
 - **External service clients (`lib/openbot_skillkit/integrations/`)**:
   - `dokploy.py`: Dokploy API client and `api_from_config`.

@@ -10,7 +10,19 @@ releases for now.
 ## [Unreleased]
 
 ### Added
-- **Shared library (`openbot_skillkit` `1.5.0`, `SKILLKIT_API = 1`)**: stdlib-only,
+- **Command audit log (`openbot_skillkit.audit`, `bootstrap.py audit`)**:
+  append-only, secret-redacted, rotating JSONL audit trail at
+  `<Shared>/openbot-config/logs/audit.jsonl` (`0o600` via `fchmod`, 5 MB × 3
+  files total, POSIX `flock`, symlink guards, fail-open, `OPENBOT_AUDIT_LOG=0`
+  opt-out) wired into `bootstrap.py` and all 7 skills via
+  `audit.run_audited(...)` with `required_modules=("audit",)` in
+  `skillkit_bootstrap.py`. Queryable with `bootstrap.py audit [--skill]
+  [--entry-command] [--since] [--limit] [--failed-only] [--json]`.
+  Affected skill patch versions bumped (`dokploy-panel-access` `2.0.1`,
+  `dokploy-openbot-setup` `1.2.1`, `hindsight-setup` `1.0.1`,
+  `hindsight-memory` `1.1.2`, `hindsight-value-check` `1.0.1`,
+  `fleet-sync` `2.3.1`, `comfyui-server-access` `1.0.1`).
+- **Shared library (`openbot_skillkit` `1.6.0`, `SKILLKIT_API = 1`)**: stdlib-only,
   cross-platform (Linux, macOS, Windows) modules for shared paths (including
   `openbot_user_data_dirs`, `detect_openbot_config`, `slugify_host`, `slugify`,
   `default_os_name`, `detect_runtime`, `probe_openbot_config`,
@@ -29,33 +41,33 @@ releases for now.
   rules, `skillkit_bootstrap.py` parity, the common skill contract, optional
   skill-injected `directives/` rules, portability/security checks, and test
   commands (linked from `README.md` and `AGENTS.md`).
-- **Repository entry point (`bootstrap.py` `1.1.3`)**: skill-contract CLI
-  (`describe`, `setup`, `status`, `gate`, `doctor`, `catalog`, `install-guide`,
-  `refresh-guide`, `verify`, `uninstall`, `selftest`) and runtime library
-  resolution with non-automatic `ASK:` recovery options.
+- **Repository entry point (`bootstrap.py` `1.2.0`)**: skill-contract CLI
+  (`describe`, `setup`, `status`, `gate`, `doctor`, `audit`, `catalog`,
+  `install-guide`, `refresh-guide`, `verify`, `uninstall`, `selftest`) and
+  runtime library resolution with non-automatic `ASK:` recovery options.
 - **Genericness & portability gate (`doctor.py`)**: read-only working-tree scan
   and fixture suite (`tests/doctor.fixtures`) blocking concrete repository URLs,
   emails, absolute host paths, OS-only snippets, secrets, private addresses,
   OpenBot identifiers, and leaked host config values.
 - **Pilot & Hindsight skills**:
-  - `dokploy-panel-access` (`2.0.0`, `order: 10`)
-  - `dokploy-openbot-setup` (`1.2.0`, `order: 15`): provision, deploy,
+  - `dokploy-panel-access` (`2.0.1`, `order: 10`)
+  - `dokploy-openbot-setup` (`1.2.1`, `order: 15`): provision, deploy,
     render host-derived Docker templates (`render-docker`),
     register (stdin one-time claim), inspect (`host-status`), rename, and
     delete containerized OpenBot hosts on Dokploy using `openbot_skillkit`
     and `integrations.dokploy` (`resolve_project`, `resolve_environment`,
     `resolve_provider`, `find_compose`, `compose_names`).
-  - `hindsight-setup` (`1.0.0`, `order: 20`)
-  - `hindsight-memory` (`1.1.1`, `order: 30`)
-  - `hindsight-value-check` (`1.0.0`, `order: 40`)
-  - `fleet-sync` (`2.3.0`, `order: 50`): register/unregister hosts, apply 3-tier
+  - `hindsight-setup` (`1.0.1`, `order: 20`)
+  - `hindsight-memory` (`1.1.2`, `order: 30`)
+  - `hindsight-value-check` (`1.0.1`, `order: 40`)
+  - `fleet-sync` (`2.3.1`, `order: 50`): register/unregister hosts, apply 3-tier
     composed `AGENTS.md` (`directives/`, `hosts/<host>/directives/`, and
     `hosts/<host>/agents/<slug>/directives/`) and profile `name`/`title`/`description`
     from `openbot-fleet`, auto-detect `fleet_repo_url` on `setup`, derive
     deterministic per-agent commit identity (`git_email_domain` + optional
     `--trailer`), mirror skill-injected directives via `sync-skills`,
     capture live changes back, and cleanly detach a host from the fleet via `leave`.
-  - `comfyui-server-access` (`1.0.0`, `order: 60`): generic ComfyUI HTTP and
+  - `comfyui-server-access` (`1.0.1`, `order: 60`): generic ComfyUI HTTP and
     WebSocket access (`health`, `run`, `queue`, `fetch`, `upload`, `discover`,
     `request`) built on `openbot_skillkit.integrations.comfyui` and `net.open_url`
     (redirect refusal, loopback proxy bypass, Vault-backed `headers_from_keys`,
