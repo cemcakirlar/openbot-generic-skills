@@ -31,7 +31,7 @@ use `python scripts/skill.py <command>`).
 | Command | Type | What it does |
 | --- | --- | --- |
 | `describe` | query | Print this skill signature, config contract, and commands as JSON. |
-| `setup [--url URL] [--name TARGET] [--note TEXT] [--header HEADER=KEY_NAME]... [--default] [--remove-target NAME] [--http-timeout S] [--run-timeout S] [--out-dir DIR] [--dry-run] [--shared-root PATH] [--json]` | action | Configure targets on this host; probes `http://127.0.0.1:8188` when no URL is given and no target is configured. |
+| `setup [--url URL] [--name TARGET] [--note TEXT] [--header HEADER=KEY_NAME]... [--default] [--remove-target NAME] [--http-timeout S] [--run-timeout S] [--out-dir DIR] [--probe-local] [--verify] [--dry-run] [--shared-root PATH] [--json]` | action | Configure host-shared targets on this host; asks (`url_needed`, exit `2`) when `--url` and `COMFYUI_URL` are unset unless `--probe-local` is passed. `--verify` probes the target after saving. |
 | `status [--all] [--target NAME] [--timeout S] [--shared-root PATH] [--json]` | query | Read-only check of config, secret key presence, and live `/system_stats` + `/prompt`. |
 | `gate [--force] [--dry-run] [--shared-root PATH] [--json]` | decision | Deterministic wake decision; last line `{"wakeAgent": bool, "reason": "..."}`. `--dry-run` does not update state. |
 | `health [--all] [--target NAME] [--timeout S] [--shared-root PATH] [--json]` | query | Probe `/system_stats` and `/prompt`; report version, latency, queue depth, RAM, and VRAM. |
@@ -51,16 +51,58 @@ Exit codes: `0` ok/ready, `1` error, `2` setup/answer/secret needed,
 ## Setup and secrets
 
 Config lives at `<Shared>/openbot-config/skills/comfyui-server-access/config.json`
-beside `manifest.json`. `headers_from_keys` maps each HTTP header name to an
-environment or OpenBot Vault key name. Values are resolved at call time via
+beside `manifest.json`. That file is **host-shared** across every agent on this
+host.
+
+### Config discovery policy (lookup -> ask -> save)
+
+1. Read `<Shared>/openbot-config/skills/comfyui-server-access/config.json`
+   (and any runtime `COMFYUI_*` override env vars).
+2. If the target URL or header key mapping is missing, stop and `ASK:` the owner
+   for the approved values, then save them with `setup`.
+3. Never guess endpoints, scan ports or hosts, or harvest URLs, headers, or key
+   names from other agents' workspaces, other hosts' repositories, chat history,
+   or remote machines (such as `openbot.user_computer`).
+4. Pass `--probe-local` to `setup` only when the owner explicitly wants to
+   probe `http://127.0.0.1:8188`.
+
+### Secrets and Vault keys
+
+`headers_from_keys` maps each HTTP header name to an environment or OpenBot
+Vault key name. Values are resolved at call time via
 `openbot_skillkit.env.resolve_api_key` and are never written to config, echoed
 in output, or forwarded across redirects (redirects are refused on every HTTP
 call; loopback bypasses HTTP proxies).
+
+When one or more header keys are missing, `status`, `verify`, `health`, and
+capability commands exit `2` and list every missing key in `missing_keys`. Check
+saved keys with `openbot.list_api_keys` and request missing keys with
+`openbot.request_api_key`. Never ask for secret values in chat or paste them
+into `config.json`.
+
+### `out_dir` default and scope
+
+`out_dir` defaults to `""` (empty string), which is valid and recommended on
+multi-agent hosts:
+
+- `run`: skips downloading outputs unless `--out-dir` or `COMFYUI_OUT_DIR` is
+  passed.
+- `fetch`: downloads to the caller's current working directory (`.`) unless
+  `--out-dir` or `COMFYUI_OUT_DIR` is passed.
+
+Do not invent or guess an `outputs` directory. `setup --out-dir` rejects any
+agent-private path under `Agents/<id>/` (exit `1`) because `config.json` is
+shared by all agents on the host. Clear a previously set shared value with
+`python3 scripts/skill.py setup --out-dir "" --json`.
 
 Runtime overrides: `COMFYUI_TARGET` selects a target when `--target` is absent,
 `COMFYUI_URL` overrides the selected target URL for one call, and
 `COMFYUI_HTTP_TIMEOUT`, `COMFYUI_RUN_TIMEOUT`, `COMFYUI_OUT_DIR` override the
 matching config defaults.
+
+Audit note: `--header` arguments remain redacted in `argv` in `audit.jsonl`,
+while `setup` records non-secret structured metadata (`config_scope`, `changed`,
+and `headers_from_keys` key names only) under `meta`.
 
 ## Safety and pass-through rules
 

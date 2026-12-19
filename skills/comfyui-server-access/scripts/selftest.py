@@ -324,7 +324,17 @@ class SkillSelftest(unittest.TestCase):
     def test_describe_setup_status_verify_gate_and_uninstall(self) -> None:
         desc = self._run("describe")
         self.assertEqual(desc.returncode, 0)
-        self.assertEqual(json.loads(desc.stdout)["name"], "comfyui-server-access")
+        desc_data = json.loads(desc.stdout)
+        self.assertEqual(desc_data["name"], "comfyui-server-access")
+        self.assertEqual(desc_data["config_scope"], "host-shared")
+        self.assertEqual(desc_data["defaults"]["out_dir"], "")
+        self.assertIn("out_dir_behavior", desc_data)
+        self.assertIn("config_policy", desc_data)
+
+        # setup without --url and without --probe-local asks instead of probing
+        no_url = self._run("setup", "--shared-root", str(self.shared), "--json")
+        self.assertEqual(no_url.returncode, 2)
+        self.assertEqual(json.loads(no_url.stdout)["status"], "url_needed")
 
         # Unconfigured status exits 2, verify exits 3, gate wakes
         st_missing = self._run("status", "--shared-root", str(self.shared), "--json")
@@ -341,7 +351,60 @@ class SkillSelftest(unittest.TestCase):
         self.assertFalse((self.shared / "openbot-config" / "skills" / "comfyui-server-access" / "config.json").exists())
 
         # Real setup + status + verify + gate
-        self._setup_default("--name", "gpu", "--note", "fake gpu")
+        setup_verify = self._run(
+            "setup",
+            "--shared-root",
+            str(self.shared),
+            "--url",
+            self.base,
+            "--name",
+            "gpu",
+            "--note",
+            "fake gpu",
+            "--verify",
+            "--json",
+        )
+        self.assertEqual(setup_verify.returncode, 0, setup_verify.stdout + setup_verify.stderr)
+        sv_data = json.loads(setup_verify.stdout)
+        self.assertTrue(sv_data["verified"])
+        self.assertEqual(sv_data["config_scope"], "host-shared")
+        self.assertEqual(sv_data["out_dir"], "")
+
+        # Agent-private out_dir paths are rejected in host-shared config
+        private_out = self.root / "Agents" / "agent-sample" / "outputs"
+        bad_out = self._run(
+            "setup",
+            "--shared-root",
+            str(self.shared),
+            "--out-dir",
+            str(private_out),
+            "--json",
+        )
+        self.assertEqual(bad_out.returncode, 1)
+        self.assertEqual(json.loads(bad_out.stdout)["field"], "out_dir")
+
+        # Shared out_dir update + dry-run clear + real clear
+        shared_out = self.root / "shared-out"
+        set_out = self._run("setup", "--shared-root", str(self.shared), "--out-dir", str(shared_out), "--json")
+        self.assertEqual(set_out.returncode, 0, set_out.stdout + set_out.stderr)
+        set_out_data = json.loads(set_out.stdout)
+        self.assertEqual(set_out_data["status"], "updated")
+        self.assertEqual(set_out_data["out_dir"], str(shared_out))
+        self.assertIn("out_dir", set_out_data["changed"])
+
+        dry_clear = self._run("setup", "--shared-root", str(self.shared), "--out-dir", "", "--dry-run", "--json")
+        self.assertEqual(dry_clear.returncode, 0, dry_clear.stdout + dry_clear.stderr)
+        dry_clear_data = json.loads(dry_clear.stdout)
+        self.assertEqual(dry_clear_data["status"], "would_write")
+        self.assertEqual(dry_clear_data["out_dir"], "")
+        self.assertIn("out_dir", dry_clear_data["changed"])
+        cfg_file = self.shared / "openbot-config" / "skills" / "comfyui-server-access" / "config.json"
+        self.assertEqual(json.loads(cfg_file.read_text(encoding="utf-8"))["out_dir"], str(shared_out))
+
+        cleared = self._run("setup", "--shared-root", str(self.shared), "--out-dir", "", "--json")
+        self.assertEqual(cleared.returncode, 0, cleared.stdout + cleared.stderr)
+        self.assertEqual(json.loads(cfg_file.read_text(encoding="utf-8"))["out_dir"], "")
+
         st = self._run("status", "--shared-root", str(self.shared), "--json")
         self.assertEqual(st.returncode, 0, st.stdout + st.stderr)
         self.assertEqual(json.loads(st.stdout)["results"][0]["comfyui_version"], "0.46.4")
@@ -398,16 +461,46 @@ class SkillSelftest(unittest.TestCase):
 
     def test_queue_fetch_upload_discover_request_and_vault_auth(self) -> None:
         self.state.required_header = ("X-Test-Token", "secret-val-123")
-        self._setup_default("--header", "X-Test-Token=TEST_COMFY_TOKEN")
+        # Multiple missing keys are reported together; audit keeps --header redacted in argv
+        setup_multi = self._run(
+            "setup",
+            "--shared-root",
+            str(self.shared),
+            "--url",
+            self.base,
+            "--header",
+            "X-Test-Token=TEST_COMFY_TOKEN",
+            "--header",
+            "X-Test-Extra=TEST_COMFY_EXTRA",
+            "--verify",
+            "--json",
+        )
+        self.assertEqual(setup_multi.returncode, 2, setup_multi.stdout + setup_multi.stderr)
+        sm_data = json.loads(setup_multi.stdout)
+        self.assertEqual([item["key"] for item in sm_data["missing_keys"]], ["TEST_COMFY_TOKEN", "TEST_COMFY_EXTRA"])
+        self.assertTrue(any("openbot.request_api_key" in step for step in sm_data["next"]))
 
-        # Missing secret exits 2
+        # Audit log redacts --header argv while storing non-secret key mapping in meta
+        audit_path = self.shared / "openbot-config" / "logs" / "audit.jsonl"
+        audit_lines = [json.loads(line) for line in audit_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        setup_audit = next(rec for rec in reversed(audit_lines) if rec.get("skill") == "comfyui-server-access" and rec.get("command") == "setup")
+        self.assertNotIn("TEST_COMFY_TOKEN", " ".join(setup_audit.get("argv") or []))
+        self.assertEqual(
+            setup_audit["meta"]["headers_from_keys"],
+            {"X-Test-Token": "TEST_COMFY_TOKEN", "X-Test-Extra": "TEST_COMFY_EXTRA"},
+        )
+        self.assertEqual(setup_audit["meta"]["config_scope"], "host-shared")
+
+        # Missing secret exits 2 on health as well
         missing = self._run("health", "--shared-root", str(self.shared), "--json")
         self.assertEqual(missing.returncode, 2)
+        self.assertEqual([item["key"] for item in json.loads(missing.stdout)["missing_keys"]], ["TEST_COMFY_TOKEN", "TEST_COMFY_EXTRA"])
 
-        # Provide secret through vault folder (never leaked in output)
+        # Provide secrets through vault folder (never leaked in output)
         sub_vault = self.vault / "srv"
         sub_vault.mkdir()
         (sub_vault / "TEST_COMFY_TOKEN").write_text("secret-val-123\n", encoding="utf-8")
+        (sub_vault / "TEST_COMFY_EXTRA").write_text("extra-val-456\n", encoding="utf-8")
 
         self.state.queue_pending = [[1, "q-1"], [2, "q-2"]]
         qdry = self._run("queue", "--shared-root", str(self.shared), "--clear", "--dry-run", "--json")

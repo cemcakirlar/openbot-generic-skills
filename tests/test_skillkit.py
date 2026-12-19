@@ -1440,7 +1440,7 @@ class InstallTests(unittest.TestCase):
         self.assertIn("| 4 | hindsight-memory | 1.1.2 | not installed |", proc.stdout)
         self.assertIn("| 5 | hindsight-value-check | 1.0.1 | not installed |", proc.stdout)
         self.assertIn("| 6 | fleet-sync | 2.3.1 | not installed |", proc.stdout)
-        self.assertIn("| 7 | comfyui-server-access | 1.0.1 | not installed |", proc.stdout)
+        self.assertIn("| 7 | comfyui-server-access | 1.1.0 | not installed |", proc.stdout)
         self.assertIn("| 8 | openbot-linked-servers | 1.0.0 | not installed |", proc.stdout)
         self.assertIn("other installed skills outside this repo:", proc.stdout)
         self.assertIn("| some-other-skill | 1 |", proc.stdout)
@@ -1482,7 +1482,7 @@ class InstallTests(unittest.TestCase):
         self.assertIn("| 4 | hindsight-memory | 1.1.2 |", proc.stdout)
         self.assertIn("| 5 | hindsight-value-check | 1.0.1 |", proc.stdout)
         self.assertIn("| 6 | fleet-sync | 2.3.1 |", proc.stdout)
-        self.assertIn("| 7 | comfyui-server-access | 1.0.1 |", proc.stdout)
+        self.assertIn("| 7 | comfyui-server-access | 1.1.0 |", proc.stdout)
         self.assertIn("| 8 | openbot-linked-servers | 1.0.0 |", proc.stdout)
         self.assertIn("install-guide <slug>", proc.stdout)
         self.assertIn("refresh-guide <slug>", proc.stdout)
@@ -2298,6 +2298,17 @@ class AuditTests(unittest.TestCase):
         def ok_fn(_args: argparse.Namespace) -> int:
             return 0
 
+        def meta_fn(args: argparse.Namespace) -> int:
+            audit.set_meta(
+                args,
+                {
+                    "config_scope": "host-shared",
+                    "headers_from_keys": {"X-Test": "MY_TEST_KEY"},
+                    "url": "https://user:pass@example.test/api?token=short123",
+                },
+            )
+            return 0
+
         def boom_fn(_args: argparse.Namespace) -> int:
             raise RuntimeError("failed token=my-hidden-token-value")
 
@@ -2306,11 +2317,21 @@ class AuditTests(unittest.TestCase):
         _, entries = audit.read_records(shared_root=self.shared)
         self.assertEqual(entries, [])
 
+        ns_ok = argparse.Namespace(command="setup", shared_root=str(self.shared), dry_run=False, func=meta_fn)
+        self.assertEqual(audit.run_audited("demo", ns_ok, ["setup", "--header", "X-Test=MY_TEST_KEY"]), 0)
+        _, ok_entries = audit.read_records(shared_root=self.shared)
+        self.assertEqual(len(ok_entries), 1)
+        self.assertNotIn("MY_TEST_KEY", " ".join(ok_entries[0]["argv"]))
+        self.assertEqual(ok_entries[0]["meta"]["config_scope"], "host-shared")
+        self.assertEqual(ok_entries[0]["meta"]["headers_from_keys"], {"X-Test": "MY_TEST_KEY"})
+        self.assertNotIn("user:pass", ok_entries[0]["meta"]["url"])
+        self.assertNotIn("short123", ok_entries[0]["meta"]["url"])
+
         ns_err = argparse.Namespace(command="apply", shared_root=str(self.shared), dry_run=True, func=boom_fn)
         with self.assertRaises(RuntimeError):
             audit.run_audited("demo", ns_err, ["apply", "--dry-run", "--token", "secret123"])
         _, entries = audit.read_records(shared_root=self.shared)
-        self.assertEqual(len(entries), 1)
+        self.assertEqual(len(entries), 2)
         self.assertEqual(entries[0]["status"], "error")
         self.assertTrue(entries[0]["dry_run"])
         self.assertNotIn("secret123", json.dumps(entries[0]))

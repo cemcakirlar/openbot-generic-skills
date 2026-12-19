@@ -14,7 +14,7 @@ import os
 import re
 import time
 import urllib.parse
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +42,9 @@ _SENSITIVE_QUERY_PARAM_RE = re.compile(
 )
 _DURATION_RE = re.compile(r"^(\d+)([smhd])$")
 _REDACTED = "[REDACTED]"
+_AUDIT_META_ATTR = "_openbot_audit_meta"
+_MAX_META_DEPTH = 4
+_MAX_META_ITEMS = 30
 
 
 def _is_disabled() -> bool:
@@ -69,6 +72,40 @@ def _sanitize_value(value: str, *, max_chars: int = MAX_ARG_CHARS) -> str:
         limit = max(0, max_chars - 3)
         return redacted[:limit] + "..."
     return redacted
+
+
+def _sanitize_meta(value: Any, *, depth: int = 0) -> Any:
+    if depth >= _MAX_META_DEPTH:
+        return _sanitize_value(str(value))
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        return _sanitize_value(value)
+    if isinstance(value, Mapping):
+        out: dict[str, Any] = {}
+        for index, (key, item) in enumerate(value.items()):
+            if index >= _MAX_META_ITEMS:
+                break
+            out[_sanitize_value(str(key), max_chars=64)] = _sanitize_meta(item, depth=depth + 1)
+        return out
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_meta(item, depth=depth + 1) for item in list(value)[:_MAX_META_ITEMS]]
+    return _sanitize_value(str(value))
+
+
+def set_meta(args: Any, values: Mapping[str, Any]) -> None:
+    """Attach sanitized non-secret structured metadata to the current audited CLI call."""
+    if args is None or not isinstance(values, Mapping):
+        return
+    current = getattr(args, _AUDIT_META_ATTR, None)
+    merged = dict(current) if isinstance(current, dict) else {}
+    for key, val in values.items():
+        if isinstance(key, str) and key:
+            merged[_sanitize_value(key, max_chars=64)] = _sanitize_meta(val)
+    try:
+        setattr(args, _AUDIT_META_ATTR, merged)
+    except AttributeError:
+        pass
 
 
 def redact_argv(argv: Sequence[str]) -> list[str]:
@@ -284,6 +321,9 @@ def run_audited(skill: str, args: Any, raw_argv: Sequence[str]) -> int:
                 }
                 if error_text:
                     record["error"] = error_text
+                meta = getattr(args, _AUDIT_META_ATTR, None)
+                if isinstance(meta, dict) and meta:
+                    record["meta"] = meta
                 append_record(record, shared_root=shared_root)
             except Exception:
                 pass

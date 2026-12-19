@@ -55,7 +55,18 @@ from openbot_skillkit import (  # noqa: E402
 from openbot_skillkit.integrations import comfyui  # noqa: E402
 
 SLUG = "comfyui-server-access"
-VERSION = "1.0.1"
+VERSION = "1.1.0"
+CONFIG_SCOPE = "host-shared"
+CONFIG_POLICY = (
+    "Read <Shared>/openbot-config/skills/comfyui-server-access/config.json "
+    "(and runtime COMFYUI_* overrides). If missing, ASK the owner and save via "
+    "setup; never guess URLs or search other agents, hosts, or repositories."
+)
+OUT_DIR_BEHAVIOR = {
+    "default": "",
+    "run": "empty skips downloading outputs unless --out-dir or COMFYUI_OUT_DIR is passed",
+    "fetch": "empty downloads to the caller's current working directory (.) unless --out-dir or COMFYUI_OUT_DIR is passed",
+}
 SUMMARY = (
     "Talk to any ComfyUI server over HTTP and WebSocket: health, verbatim API "
     "workflow execution, progress tracking, history/media fetch, uploads, "
@@ -72,7 +83,7 @@ DEFAULTS: dict[str, Any] = {
 }
 COMMANDS = {
     "describe": "print this skill signature as JSON",
-    "setup": "configure ComfyUI targets (probes localhost:8188 when unset; supports --dry-run)",
+    "setup": "configure host-shared ComfyUI targets (asks when URL is missing unless --probe-local; supports --dry-run and --verify)",
     "status": "read-only readiness check including live /system_stats and /prompt",
     "gate": "deterministic wake decision: missing/stale config or changed target state",
     "health": "probe /system_stats and /prompt for one or --all targets",
@@ -89,7 +100,25 @@ COMMANDS = {
 
 
 class _SetupNeeded(RuntimeError):
-    """Configuration or a named secret key is missing (exit 2)."""
+    """Configuration or one or more named secret keys are missing (exit 2)."""
+
+    def __init__(self, message: str, *, missing_keys: list[dict[str, str]] | None = None) -> None:
+        super().__init__(message)
+        self.missing_keys: list[dict[str, str]] = list(missing_keys or [])
+
+
+def _setup_needed_extra(exc: _SetupNeeded) -> dict[str, Any]:
+    if not exc.missing_keys:
+        return {}
+    key_names = [item["key"] for item in exc.missing_keys]
+    return {
+        "missing_keys": exc.missing_keys,
+        "next": [
+            "check saved keys with openbot.list_api_keys",
+            "request missing key(s) via openbot.request_api_key: " + ", ".join(key_names),
+            "never paste secret values in chat or config.json; rerun status/verify once saved",
+        ],
+    }
 
 
 def _ask(as_json: bool, status: str, ask_text: str, extra: dict[str, Any] | None = None) -> int:
@@ -134,6 +163,30 @@ def _probe_local(url: str = LOCAL_URL, timeout: float = 1.5) -> bool:
         return resp.status == 200 and isinstance(data, dict)
     except Exception:
         return False
+
+
+def _validate_shared_out_dir(raw: str) -> str | None:
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    candidate = pathlib.Path(cleaned).expanduser()
+    agent_id = audit.detect_agent_id(candidate)
+    if agent_id:
+        return (
+            "out_dir points inside an agent-private folder under Agents/, "
+            f"but config.json is {CONFIG_SCOPE} across every agent on this host. "
+            "Leave out_dir empty (\"\") and pass --out-dir or COMFYUI_OUT_DIR per call, "
+            "or choose a host-approved shared directory."
+        )
+    return None
+
+
+def _changed_fields(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
+    changed: list[str] = []
+    for key in sorted(set(before) | set(after)):
+        if before.get(key) != after.get(key):
+            changed.append(key)
+    return changed
 
 
 def _parse_headers(items: Sequence[str] | None) -> dict[str, str]:
@@ -218,6 +271,7 @@ def _resolve_target(
     key_map = entry.get("headers_from_keys") or {}
     if not isinstance(key_map, dict):
         raise comfyui.ComfyError(f"invalid headers_from_keys for target '{target_name}'")
+    missing: list[dict[str, str]] = []
     for header_name, raw_key in key_map.items():
         key_name = str(raw_key).strip()
         if not env.is_valid_env_name(key_name):
@@ -225,10 +279,24 @@ def _resolve_target(
         try:
             secret_value, _source = env.resolve_api_key(key_name)
         except env.KeyMissing as exc:
-            raise _SetupNeeded(
-                f"missing secret '{key_name}' for header '{header_name}' on target '{target_name}' ({exc})"
-            ) from None
+            missing.append(
+                {
+                    "header": str(header_name),
+                    "key": key_name,
+                    "reason": str(exc.status.get("source") or "missing"),
+                }
+            )
+            continue
         headers[str(header_name)] = secret_value
+    if missing:
+        pairs = ", ".join(f"{item['header']}={item['key']}" for item in missing)
+        key_names = ", ".join(item["key"] for item in missing)
+        raise _SetupNeeded(
+            f"missing secret key(s) on target '{target_name}': {pairs}. "
+            f"Check openbot.list_api_keys and request {key_names} via openbot.request_api_key; "
+            "never paste secret values in chat or config.json.",
+            missing_keys=missing,
+        )
 
     return comfyui.TargetConfig(
         name=target_name,
@@ -360,7 +428,11 @@ def cmd_describe(_args: argparse.Namespace) -> int:
             "version": VERSION,
             "kind": "capability",
             "summary": SUMMARY,
+            "config_scope": CONFIG_SCOPE,
+            "config_policy": CONFIG_POLICY,
             "config_keys": sorted(DEFAULTS.keys()),
+            "defaults": dict(DEFAULTS),
+            "out_dir_behavior": OUT_DIR_BEHAVIOR,
             "secrets": "per-target headers_from_keys mapping HTTP header -> env/Vault key name",
             "commands": COMMANDS,
             "skillkit": {
@@ -401,9 +473,60 @@ def cmd_setup(args: argparse.Namespace) -> int:
                 return console.emit_invalid(args.json, key, "must be positive")
             values[key] = val
     if args.out_dir is not None:
-        values["out_dir"] = str(args.out_dir).strip()
+        raw_out_dir = str(args.out_dir).strip()
+        out_dir_err = _validate_shared_out_dir(raw_out_dir)
+        if out_dir_err:
+            return console.emit_invalid(args.json, "out_dir", out_dir_err)
+        values["out_dir"] = raw_out_dir
+
+    config_exists = cfg_path.is_file()
+
+    def _finish_verify(
+        payload: dict[str, Any],
+        text_line: str,
+        *,
+        target_name: str | None = None,
+    ) -> int:
+        if not args.verify:
+            return console.emit_payload(args.json, payload, console.EXIT_OK, text_line)
+        if args.dry_run:
+            payload["verify_skipped"] = True
+            return console.emit_payload(args.json, payload, console.EXIT_OK, f"{text_line} (verify skipped in dry-run)")
+        vcode, vpayload = _readiness_check(
+            argparse.Namespace(
+                shared_root=shared_root,
+                all=False,
+                target=target_name,
+                timeout=None,
+            )
+        )
+        payload["verified"] = vcode == console.EXIT_OK
+        payload["verify"] = vpayload
+        if vcode == console.EXIT_NEEDS_INPUT:
+            payload["ok"] = False
+            payload["status"] = vpayload.get("status", "setup_needed")
+            if vpayload.get("ask"):
+                payload["ask"] = vpayload["ask"]
+            if vpayload.get("missing_keys"):
+                payload["missing_keys"] = vpayload["missing_keys"]
+            if vpayload.get("next"):
+                payload["next"] = vpayload["next"]
+            return console.emit_payload(args.json, payload, vcode, f"{text_line}\nASK: {vpayload.get('ask')}")
+        if vcode != console.EXIT_OK:
+            payload["ok"] = False
+            payload["status"] = vpayload.get("status", "unreachable")
+            if vpayload.get("error"):
+                payload["error"] = vpayload["error"]
+            detail = "; ".join(_format_health(item) for item in (vpayload.get("results") or [])) or str(
+                vpayload.get("error") or "verification failed"
+            )
+            return console.emit_payload(args.json, payload, vcode, f"{text_line}\n{detail}")
+        detail = "; ".join(_format_health(item) for item in (vpayload.get("results") or []))
+        return console.emit_payload(args.json, payload, console.EXIT_OK, f"{text_line}\n{detail}")
 
     if args.remove_target:
+        if args.verify:
+            return console.emit_invalid(args.json, "verify", "--verify cannot be combined with --remove-target")
         remove_name = str(args.remove_target).strip()
         if remove_name not in values["targets"]:
             return console.emit_invalid(args.json, "remove_target", f"unknown target {remove_name!r}")
@@ -411,13 +534,25 @@ def cmd_setup(args: argparse.Namespace) -> int:
         if values.get("default_target") == remove_name:
             remaining = sorted(values["targets"])
             values["default_target"] = remaining[0] if remaining else ""
+        changed = _changed_fields(existing, values)
         if not args.dry_run:
             skill_config.save(SLUG, values, shared_root=shared_root)
             skill_config.write_manifest(SLUG, shared_root=shared_root)
+        audit.set_meta(
+            args,
+            {
+                "config_scope": CONFIG_SCOPE,
+                "changed": changed,
+                "removed_target": remove_name,
+                "default_target": values["default_target"],
+            },
+        )
         payload = {
             "ok": True,
             "dry_run": bool(args.dry_run),
-            "status": "removed",
+            "status": "would_remove" if args.dry_run else "removed",
+            "config_scope": CONFIG_SCOPE,
+            "changed": changed,
             "removed_target": remove_name,
             "default_target": values["default_target"],
             "targets": sorted(values["targets"]),
@@ -448,27 +583,48 @@ def cmd_setup(args: argparse.Namespace) -> int:
     elif values["targets"] and args.name is None:
         default = str(values.get("default_target") or next(iter(values["targets"])))
         entry = values["targets"].get(default) if isinstance(values["targets"].get(default), dict) else {}
-        if not args.dry_run and (
-            args.http_timeout is not None or args.run_timeout is not None or args.out_dir is not None
-        ):
-            skill_config.save(SLUG, values, shared_root=shared_root)
+        changed = _changed_fields(existing, values)
+        needs_write = (not config_exists) or bool(changed)
+        if not args.dry_run and (needs_write or not manifest_path.is_file()):
+            if needs_write:
+                skill_config.save(SLUG, values, shared_root=shared_root)
             skill_config.write_manifest(SLUG, shared_root=shared_root)
+        audit.set_meta(
+            args,
+            {
+                "config_scope": CONFIG_SCOPE,
+                "changed": changed,
+                "default_target": default,
+                "out_dir_set": bool(values["out_dir"]),
+            },
+        )
+        if args.dry_run:
+            status = "would_write" if needs_write else "unchanged"
+            prefix = "dry-run "
+        else:
+            status = "updated" if needs_write else "configured"
+            prefix = ""
         payload = {
             "ok": True,
             "dry_run": bool(args.dry_run),
-            "status": "configured",
+            "status": status,
+            "config_scope": CONFIG_SCOPE,
+            "changed": changed,
             "default_target": default,
             "url": (entry or {}).get("url"),
             "targets": sorted(values["targets"]),
+            "http_timeout": values["http_timeout"],
+            "run_timeout": values["run_timeout"],
+            "out_dir": values["out_dir"],
+            "out_dir_behavior": OUT_DIR_BEHAVIOR,
             "config": str(cfg_path),
             "manifest": str(manifest_path),
         }
-        return console.emit_payload(
-            args.json,
-            payload,
-            console.EXIT_OK,
-            f"configured: {default} -> {(entry or {}).get('url')} ({cfg_path})",
+        line = (
+            f"{prefix}{status}: {default} -> {(entry or {}).get('url')} "
+            f"(scope={CONFIG_SCOPE}, out_dir={values['out_dir']!r}, {cfg_path})"
         )
+        return _finish_verify(payload, line, target_name=default)
     else:
         name = (args.name or "local").strip()
         env_url = os.environ.get("COMFYUI_URL", "").strip()
@@ -478,15 +634,22 @@ def cmd_setup(args: argparse.Namespace) -> int:
             if not url:
                 return console.emit_invalid(args.json, "COMFYUI_URL", "not a valid http(s) base URL")
             source = "COMFYUI_URL"
-        elif _probe_local():
+        elif args.probe_local and _probe_local():
             url = LOCAL_URL
             source = "probe"
         if not url:
             return _ask(
                 args.json,
                 "url_needed",
-                "what is the ComfyUI server base URL? Run: python3 scripts/skill.py setup --url <base-url> [--name <target>]",
-                {"field": "url"},
+                "what is the approved ComfyUI server base URL for this host? "
+                "Do not guess or search other hosts' repositories or workspaces. "
+                "Run: python3 scripts/skill.py setup --url <base-url> [--name <target>] "
+                "[--header HEADER=KEY_NAME] (or pass --probe-local to check http://127.0.0.1:8188).",
+                {
+                    "field": "url",
+                    "config_scope": CONFIG_SCOPE,
+                    "config_policy": CONFIG_POLICY,
+                },
             )
 
     try:
@@ -494,27 +657,50 @@ def cmd_setup(args: argparse.Namespace) -> int:
     except ValueError as exc:
         return console.emit_invalid(args.json, "target", str(exc))
 
-    if not args.dry_run:
-        skill_config.save(SLUG, values, shared_root=shared_root)
+    changed = _changed_fields(existing, values)
+    needs_write = (not config_exists) or bool(changed)
+    stored_entry = values["targets"].get(name) if isinstance(values["targets"].get(name), dict) else {}
+    stored_headers = dict(stored_entry.get("headers_from_keys") or {}) if isinstance(stored_entry, dict) else {}
+    if not args.dry_run and (needs_write or not manifest_path.is_file()):
+        if needs_write:
+            skill_config.save(SLUG, values, shared_root=shared_root)
         skill_config.write_manifest(SLUG, shared_root=shared_root)
+    audit.set_meta(
+        args,
+        {
+            "config_scope": CONFIG_SCOPE,
+            "changed": changed,
+            "target": name,
+            "default_target": values["default_target"],
+            "source": source,
+            "headers_from_keys": stored_headers,
+            "out_dir_set": bool(values["out_dir"]),
+        },
+    )
     payload = {
         "ok": True,
         "dry_run": bool(args.dry_run),
         "status": "would_write" if args.dry_run else "written",
+        "config_scope": CONFIG_SCOPE,
+        "changed": changed,
         "target": name,
         "url": url,
         "default_target": values["default_target"],
         "targets": sorted(values["targets"]),
+        "headers_from_keys": stored_headers,
+        "http_timeout": values["http_timeout"],
+        "run_timeout": values["run_timeout"],
+        "out_dir": values["out_dir"],
+        "out_dir_behavior": OUT_DIR_BEHAVIOR,
         "source": source,
         "config": str(cfg_path),
         "manifest": str(manifest_path),
     }
-    return console.emit_payload(
-        args.json,
-        payload,
-        console.EXIT_OK,
-        f"{'dry-run ' if args.dry_run else ''}written: {name} -> {url} ({source}; {cfg_path})",
+    line = (
+        f"{'dry-run ' if args.dry_run else ''}written: {name} -> {url} "
+        f"(scope={CONFIG_SCOPE}, source={source}, out_dir={values['out_dir']!r}; {cfg_path})"
     )
+    return _finish_verify(payload, line, target_name=name)
 
 
 def _readiness_check(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
@@ -532,7 +718,9 @@ def _readiness_check(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             timeout_arg=getattr(args, "timeout", None),
         )
     except _SetupNeeded as exc:
-        return console.EXIT_NEEDS_INPUT, {"ok": False, "status": "setup_needed", "ask": str(exc)}
+        body: dict[str, Any] = {"ok": False, "status": "setup_needed", "ask": str(exc)}
+        body.update(_setup_needed_extra(exc))
+        return console.EXIT_NEEDS_INPUT, body
     except comfyui.ComfyError as exc:
         return console.EXIT_ERROR, {"ok": False, "status": "error", "error": str(exc)}
     status = "ready" if all_ok else "unreachable"
@@ -648,8 +836,10 @@ def _with_target(args: argparse.Namespace) -> tuple[comfyui.TargetConfig | None,
         return _resolve_target(cfg, target_arg=args.target), None
     except paths.PathError as exc:
         return None, console.emit_shared_root_ask(args.json, args.command, exc)
-    except (skill_config.ConfigMissing, _SetupNeeded) as exc:
+    except skill_config.ConfigMissing as exc:
         return None, _ask(args.json, "setup_needed", str(exc))
+    except _SetupNeeded as exc:
+        return None, _ask(args.json, "setup_needed", str(exc), _setup_needed_extra(exc))
     except comfyui.ComfyError as exc:
         return None, _emit_error(args.json, exc)
 
@@ -665,8 +855,10 @@ def cmd_health(args: argparse.Namespace) -> int:
         )
     except paths.PathError as exc:
         return console.emit_shared_root_ask(args.json, "health", exc)
-    except (skill_config.ConfigMissing, _SetupNeeded) as exc:
+    except skill_config.ConfigMissing as exc:
         return _ask(args.json, "setup_needed", str(exc))
+    except _SetupNeeded as exc:
+        return _ask(args.json, "setup_needed", str(exc), _setup_needed_extra(exc))
     except comfyui.ComfyError as exc:
         return _emit_error(args.json, exc)
 
@@ -1022,7 +1214,9 @@ def build_parser() -> console.Parser:
     p.add_argument("--remove-target", help="remove a configured target by name")
     p.add_argument("--http-timeout", type=float, default=None)
     p.add_argument("--run-timeout", type=float, default=None)
-    p.add_argument("--out-dir", default=None)
+    p.add_argument("--out-dir", default=None, help="host-shared default output dir (empty string clears; never an Agents/<id>/ path)")
+    p.add_argument("--probe-local", action="store_true", help="probe http://127.0.0.1:8188 when --url and COMFYUI_URL are unset")
+    p.add_argument("--verify", action="store_true", help="run a live readiness check after writing config")
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(func=cmd_setup)
 

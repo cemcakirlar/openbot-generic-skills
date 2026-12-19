@@ -18,11 +18,14 @@ releases for now.
   `audit.run_audited(...)` with `required_modules=("audit",)` in
   `skillkit_bootstrap.py`. Queryable with `bootstrap.py audit [--skill]
   [--entry-command] [--since] [--limit] [--failed-only] [--json]`.
+  `audit.set_meta(args, values)` attaches recursively sanitized non-secret
+  structured metadata (`meta`) to `audit.jsonl` records without weakening
+  CLI `argv` redaction (such as `--header`).
   Affected skill patch versions bumped (`dokploy-panel-access` `2.0.1`,
   `dokploy-openbot-setup` `1.2.1`, `hindsight-setup` `1.0.1`,
   `hindsight-memory` `1.1.2`, `hindsight-value-check` `1.0.1`,
   `fleet-sync` `2.3.1`, `comfyui-server-access` `1.0.1`).
-- **Shared library (`openbot_skillkit` `1.6.0`, `SKILLKIT_API = 1`)**: stdlib-only,
+- **Shared library (`openbot_skillkit` `1.7.0`, `SKILLKIT_API = 1`)**: stdlib-only,
   cross-platform (Linux, macOS, Windows) modules for shared paths (including
   `openbot_user_data_dirs`, `detect_openbot_config`, `slugify_host`, `slugify`,
   `default_os_name`, `detect_runtime`, `probe_openbot_config`,
@@ -67,11 +70,15 @@ releases for now.
     deterministic per-agent commit identity (`git_email_domain` + optional
     `--trailer`), mirror skill-injected directives via `sync-skills`,
     capture live changes back, and cleanly detach a host from the fleet via `leave`.
-  - `comfyui-server-access` (`1.0.1`, `order: 60`): generic ComfyUI HTTP and
+  - `comfyui-server-access` (`1.1.0`, `order: 60`): generic ComfyUI HTTP and
     WebSocket access (`health`, `run`, `queue`, `fetch`, `upload`, `discover`,
     `request`) built on `openbot_skillkit.integrations.comfyui` and `net.open_url`
     (redirect refusal, loopback proxy bypass, Vault-backed `headers_from_keys`,
-    atomic downloads, and `--dry-run` on all actions).
+    atomic downloads, `--dry-run` on all actions, lookup-or-ask config policy,
+    opt-in `setup --probe-local`, `setup --verify`, host-shared `out_dir` guard
+    blocking `Agents/<id>/` paths, fixed `setup` dry-run/update payload, full
+    missing-key Vault reporting with `openbot.request_api_key` guidance, and
+    non-secret `audit.set_meta` logging).
   - `openbot-linked-servers` (`1.0.0`, `order: 70`): guidance-only skill for
     confirming target server/agent and exchanging tasks across linked OpenBot
     servers over MCP through one persistent task thread (`bootstrap.py` now
