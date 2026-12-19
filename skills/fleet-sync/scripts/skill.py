@@ -71,10 +71,10 @@ def _exit_code(exc: Exception) -> int:
 
 
 SLUG = "fleet-sync"
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 SUMMARY = (
     "Sync OpenBot host registration, 3-tier composed AGENTS.md directives, "
-    "skill-injected directives, and agent profile metadata (title, description) "
+    "skill-injected directives, and agent profile metadata (name, title, description) "
     "with an openbot-fleet repository."
 )
 DEFAULTS: dict[str, Any] = {
@@ -83,15 +83,16 @@ DEFAULTS: dict[str, Any] = {
     "host": "",
     "agents_root": "",
     "openbot_config": "",
+    "git_email_domain": "",
 }
 COMMANDS = {
     "describe": "print this skill signature as JSON",
-    "setup": "configure fleet_repo_path, host, agents_root, and openbot_config (supports --dry-run)",
+    "setup": "configure fleet_repo_path, fleet_repo_url, host, agents_root, openbot_config, and optional git_email_domain (supports --dry-run)",
     "status": "read-only summary of fleet registration and live agent drift",
     "gate": "deterministic wake decision for fleet-sync routine (supports --dry-run)",
     "register": "register this existing live host and its agents into openbot-fleet (--force to overwrite; --dry-run)",
     "unregister": "remove hosts/<host>/ from openbot-fleet only without touching live server (dry-run unless --yes)",
-    "apply": "unidirectional Fleet -> Server: compose AGENTS.md from directives/ tiers and update profile title/description (--dry-run)",
+    "apply": "unidirectional Fleet -> Server: compose AGENTS.md from directives/ tiers and update profile name/title/description (--dry-run)",
     "sync-skills": "explicit Server -> Fleet: mirror installed skills' directives/ templates into agents/<slug>/directives/50-skills/ (--dry-run, --prune)",
     "capture": "explicit Server -> Fleet: capture live agent directives and profile changes back to fleet (--dry-run)",
     "leave": "cleanly detach this host from fleet (strip fleet directives from live AGENTS.md, remove hosts/<host>/, clean skill data; dry-run unless --yes)",
@@ -107,6 +108,11 @@ def _validate_setting(key: str, value: Any) -> str | None:
     cleaned = value.strip()
     if key == "host" and not ops.HOST_SLUG_RE.match(cleaned):
         return "host slug must be 2..31 lowercase letters, digits, or hyphens"
+    if key == "git_email_domain" and cleaned:
+        domain = cleaned.lstrip("@").lower()
+        if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*", domain):
+            return "must be a clean DNS domain (e.g. example.test)"
+        return None
     if key == "fleet_repo_url" and cleaned:
         if any(ch.isspace() for ch in cleaned) or cleaned.startswith("-"):
             return "must be a clean repository URL"
@@ -239,13 +245,15 @@ def _compute_drift(
         if live_md is None or ops.normalize_text(live_md) != ops.normalize_text(expected_agents_md):
             changes.append("AGENTS.md")
         if live.get("db_present"):
+            if str(live.get("name") or "").strip() != str(profile.get("name") or "").strip():
+                changes.append("name")
             if str(live.get("title") or "").strip() != str(profile.get("title") or "").strip():
                 changes.append("title")
             if str(live.get("description") or "").strip() != str(profile.get("description") or "").strip():
                 changes.append("description")
         else:
             warnings.append(
-                f"{slug}@{host}: missing from openbot.db; skipped title/description comparison"
+                f"{slug}@{host}: missing from openbot.db; skipped name/title/description comparison"
             )
         if changes:
             drift_count += 1
@@ -321,6 +329,11 @@ def _format_apply_lines(
         change_text = f" [{', '.join(changes)}]" if changes else ""
         lines.append(f"  - {res['id']}: {action}{change_text}")
         detail = res.get("detail") or {}
+        if "name" in detail:
+            n = detail["name"]
+            lines.append(
+                f"      name: {security.redact_line(str(n['old']))!r} -> {security.redact_line(str(n['new']))!r}"
+            )
         if "title" in detail:
             t = detail["title"]
             lines.append(
@@ -381,16 +394,62 @@ def _write_live_instructions(
     return f"{target_file.name}(file)"
 
 
+def _commit_host_changes(
+    repo_dir: pathlib.Path,
+    host: str,
+    message: str,
+    *,
+    cfg: dict[str, Any],
+    git_name: str = "",
+    git_email: str = "",
+    trailers: Sequence[str] = (),
+    live_agents: list[dict[str, Any]] | None = None,
+    agents_root: pathlib.Path | None = None,
+    openbot_config: pathlib.Path | None = None,
+) -> str:
+    resolved_live = live_agents
+    if resolved_live is None and not (git_name.strip() and git_email.strip()):
+        if agents_root is not None and openbot_config is not None:
+            try:
+                resolved_live, _, _ = openbot_api.load_live_agents(
+                    agents_root=agents_root,
+                    openbot_config=openbot_config,
+                )
+            except _OP_ERRORS:
+                resolved_live = []
+        else:
+            resolved_live = []
+    name, email = ops.resolve_commit_identity(
+        host=host,
+        live_agents=resolved_live or [],
+        git_name=git_name,
+        git_email=git_email,
+        git_email_domain=str(cfg.get("git_email_domain") or ""),
+    )
+    return git_ops.git_commit_paths(
+        repo_dir,
+        [f"hosts/{host}"],
+        message,
+        git_name=name,
+        git_email=email,
+        trailers=trailers,
+    )
+
+
 def _remove_fleet_host_dir(
     repo_dir: pathlib.Path,
     host: str,
     *,
     dry_run: bool,
     commit: bool,
+    cfg: dict[str, Any],
     git_name: str,
     git_email: str,
+    trailers: Sequence[str] = (),
+    agents_root: pathlib.Path | None = None,
+    openbot_config: pathlib.Path | None = None,
     commit_message: str,
-) -> tuple[bool, bool, dict[str, Any] | None]:
+) -> tuple[bool, bool, str | None]:
     hosts_root = repo_dir / "hosts"
     if hosts_root.is_symlink():
         raise ops.FleetError("hosts/ must not be a symlink")
@@ -407,12 +466,16 @@ def _remove_fleet_host_dir(
     ops.run_fleet_check(repo_dir)
     commit_result = None
     if commit:
-        commit_result = git_ops.git_commit_paths(
+        commit_result = _commit_host_changes(
             repo_dir,
-            [f"hosts/{host}"],
+            host,
             commit_message,
+            cfg=cfg,
             git_name=git_name,
             git_email=git_email,
+            trailers=trailers,
+            agents_root=agents_root,
+            openbot_config=openbot_config,
         )
     return True, True, commit_result
 
@@ -461,6 +524,33 @@ def cmd_setup(args: argparse.Namespace) -> int:
         provided["agents_root"] = args.agents_root
     if args.openbot_config:
         provided["openbot_config"] = args.openbot_config
+    if args.git_email_domain:
+        provided["git_email_domain"] = args.git_email_domain.strip().lstrip("@").lower()
+
+    raw_existing: dict[str, Any] = {}
+    try:
+        raw_existing = skill_config.read_raw(SLUG, args.shared_root)
+    except (skill_config.ConfigMissing, paths.PathError):
+        raw_existing = {}
+    if (
+        "fleet_repo_url" not in provided
+        and not str(raw_existing.get("fleet_repo_url") or "").strip()
+    ):
+        candidate_raw = str(
+            provided.get("fleet_repo_path")
+            or raw_existing.get("fleet_repo_path")
+            or setup_defaults.get("fleet_repo_path")
+            or ""
+        ).strip()
+        if candidate_raw:
+            try:
+                candidate_dir = ops.resolve_fleet_repo(candidate_raw, script_path=HERE)
+            except ops.FleetError:
+                candidate_dir = None
+            if candidate_dir is not None and ops.is_valid_fleet_repo(candidate_dir):
+                detected_url = git_ops.git_remote_url(candidate_dir)
+                if detected_url and _validate_setting("fleet_repo_url", detected_url) is None:
+                    provided["fleet_repo_url"] = detected_url
 
     def readiness(cfg: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -473,7 +563,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
                 "status": "fleet_repo_invalid",
                 "ask": (
                     f"fleet repository at {repo_dir} is invalid or missing hosts/. "
-                    "Clone openbot-fleet or pass --fleet-repo-path <path>"
+                    "Clone openbot-fleet directly into developer/openbot-fleet inside your workspace "
+                    "or pass --fleet-repo-path <path>"
                 ),
             }
         openbot_cfg_dir = pathlib.Path(str(cfg["openbot_config"])).expanduser()
@@ -559,7 +650,10 @@ def cmd_setup(args: argparse.Namespace) -> int:
         provided=provided,
         required=("fleet_repo_path", "host", "agents_root", "openbot_config"),
         prompts={
-            "fleet_repo_path": "where is the local openbot-fleet clone? Pass --fleet-repo-path <path>",
+            "fleet_repo_path": (
+                "where is the local openbot-fleet clone? Clone directly into "
+                "developer/openbot-fleet inside your workspace or pass --fleet-repo-path <path>"
+            ),
             "host": "what host slug identifies this server? Pass --host <slug>",
             "agents_root": "where is this host's OpenBot Agents folder? Pass --agents-root <path>",
             "openbot_config": "where is this host's OpenBot userData folder? Pass --openbot-config <path>",
@@ -909,12 +1003,15 @@ def cmd_register(args: argparse.Namespace) -> int:
     commit_result = None
     if args.commit and not args.dry_run:
         try:
-            commit_result = git_ops.git_commit_paths(
+            commit_result = _commit_host_changes(
                 repo_dir,
-                [f"hosts/{host}"],
+                host,
                 f"fleet: register {host}",
+                cfg=cfg,
                 git_name=args.git_name,
                 git_email=args.git_email,
+                trailers=args.trailer,
+                live_agents=live_agents,
             )
         except _OP_ERRORS as exc:
             console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
@@ -957,7 +1054,7 @@ def cmd_unregister(args: argparse.Namespace) -> int:
         return err
     dry_run = bool(args.dry_run or not args.yes)
     try:
-        repo_dir, cfg_host, _, _ = _resolve_context(cfg, args.shared_root)
+        repo_dir, cfg_host, agents_root, openbot_config = _resolve_context(cfg, args.shared_root)
         host = ops.require_host_slug((args.host or cfg_host).strip())
         host_dir = repo_dir / "hosts" / host
         existed, removed, commit_result = _remove_fleet_host_dir(
@@ -965,8 +1062,12 @@ def cmd_unregister(args: argparse.Namespace) -> int:
             host,
             dry_run=dry_run,
             commit=bool(args.commit),
+            cfg=cfg,
             git_name=args.git_name,
             git_email=args.git_email,
+            trailers=args.trailer,
+            agents_root=agents_root,
+            openbot_config=openbot_config,
             commit_message=f"fleet: unregister {host}",
         )
     except _OP_ERRORS as exc:
@@ -1034,6 +1135,11 @@ def cmd_apply(args: argparse.Namespace) -> int:
         live = item["live"]
         profile = item["profile"]
         detail: dict[str, Any] = {}
+        if "name" in changes:
+            detail["name"] = {
+                "old": str(live.get("name") or "").strip(),
+                "new": str(profile.get("name") or "").strip(),
+            }
         if "title" in changes:
             detail["title"] = {
                 "old": str(live.get("title") or "").strip(),
@@ -1068,14 +1174,16 @@ def cmd_apply(args: argparse.Namespace) -> int:
                 f"{item['id']}: rendered AGENTS.md is {len(item['expected_agents_md'])} chars "
                 f"(exceeds OpenBot limit {openbot_api.MAX_AGENTS_MD_CHARS})"
             )
-        if "title" in changes or "description" in changes:
+        profile_changes = [c for c in ("name", "title", "description") if c in changes]
+        if profile_changes:
             if not (item["api_accessible"] and conn is not None):
                 pre_errors.append(
-                    f"{item['id']}: Local scripts is off; cannot update profile title/description via API"
+                    f"{item['id']}: Local scripts is off; cannot update profile name/title/description via API"
                 )
             else:
                 try:
                     openbot_api.validate_profile_fields(
+                        name=str(profile.get("name") or "").strip() if "name" in changes else None,
                         title=str(profile.get("title") or "").strip() if "title" in changes else None,
                         description=str(profile.get("description") or "").strip() if "description" in changes else None,
                     )
@@ -1105,15 +1213,16 @@ def cmd_apply(args: argparse.Namespace) -> int:
                 errors += 1
                 warnings.append(f"{item['id']}: failed to update instructions ({exc})")
 
-        if "title" in changes or "description" in changes:
+        if profile_changes:
             try:
                 openbot_api.api_update_profile(
                     conn,  # type: ignore[arg-type]
                     live["id"],
+                    name=str(profile.get("name") or "").strip() if "name" in changes else None,
                     title=str(profile.get("title") or "").strip() if "title" in changes else None,
                     description=str(profile.get("description") or "").strip() if "description" in changes else None,
                 )
-                applied.extend([c for c in ("title", "description") if c in changes])
+                applied.extend(profile_changes)
             except (net.NetError, *_OP_ERRORS) as exc:
                 item_errors += 1
                 errors += 1
@@ -1223,12 +1332,15 @@ def cmd_sync_skills(args: argparse.Namespace) -> int:
     commit_result = None
     if args.commit and not args.dry_run and mutating_actions:
         try:
-            commit_result = git_ops.git_commit_paths(
+            commit_result = _commit_host_changes(
                 repo_dir,
-                [f"hosts/{host}"],
+                host,
                 f"fleet: sync skill directives for {args.agent or host}",
+                cfg=cfg,
                 git_name=args.git_name,
                 git_email=args.git_email,
+                trailers=args.trailer,
+                live_agents=live_agents,
             )
         except _OP_ERRORS as exc:
             console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
@@ -1463,14 +1575,16 @@ def cmd_capture(args: argparse.Namespace) -> int:
 
     commit_result = None
     if args.commit and not args.dry_run and any_written:
-        rel_paths = [f"hosts/{host}"]
         try:
-            commit_result = git_ops.git_commit_paths(
+            commit_result = _commit_host_changes(
                 repo_dir,
-                rel_paths,
+                host,
                 f"fleet: capture {args.agent or host}",
+                cfg=cfg,
                 git_name=args.git_name,
                 git_email=args.git_email,
+                trailers=args.trailer,
+                live_agents=live_agents,
             )
         except _OP_ERRORS as exc:
             console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
@@ -1608,8 +1722,12 @@ def cmd_leave(args: argparse.Namespace) -> int:
             host,
             dry_run=dry_run,
             commit=bool(args.commit),
+            cfg=cfg,
             git_name=args.git_name,
             git_email=args.git_email,
+            trailers=args.trailer,
+            agents_root=agents_root,
+            openbot_config=openbot_config,
             commit_message=f"fleet: leave {host}",
         )
     except _OP_ERRORS as exc:
@@ -1713,6 +1831,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_setup.add_argument("--agents-root", default="")
     p_setup.add_argument("--openbot-config", default="")
     p_setup.add_argument(
+        "--git-email-domain",
+        default="",
+        help="optional DNS domain appended to auto-derived agent emails (<slug>@<host>.<domain>)",
+    )
+    p_setup.add_argument(
         "--allow-partial-local-scripts",
         action="store_true",
         help="allow setup to finish even if some agents have Local scripts disabled",
@@ -1746,6 +1869,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_reg.add_argument("--commit", action="store_true")
     p_reg.add_argument("--git-name", default="")
     p_reg.add_argument("--git-email", default="")
+    p_reg.add_argument("--trailer", action="append", default=[], help="optional commit trailer line (repeatable)")
     p_reg.add_argument("--dry-run", action="store_true")
     p_reg.set_defaults(func=cmd_register)
 
@@ -1755,6 +1879,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_unreg.add_argument("--commit", action="store_true")
     p_unreg.add_argument("--git-name", default="")
     p_unreg.add_argument("--git-email", default="")
+    p_unreg.add_argument("--trailer", action="append", default=[], help="optional commit trailer line (repeatable)")
     mode_unreg = p_unreg.add_mutually_exclusive_group()
     mode_unreg.add_argument("--yes", action="store_true", help="confirm removal from openbot-fleet")
     mode_unreg.add_argument("--dry-run", action="store_true", help="preview removal only (default)")
@@ -1771,6 +1896,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_leave.add_argument("--commit", action="store_true")
     p_leave.add_argument("--git-name", default="")
     p_leave.add_argument("--git-email", default="")
+    p_leave.add_argument("--trailer", action="append", default=[], help="optional commit trailer line (repeatable)")
     mode_leave = p_leave.add_mutually_exclusive_group()
     mode_leave.add_argument("--yes", action="store_true", help="confirm detaching host, removing hosts/<host>/, and cleaning skill data")
     mode_leave.add_argument("--dry-run", action="store_true", help="preview leave changes only (default)")
@@ -1794,6 +1920,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync_sk.add_argument("--commit", action="store_true")
     p_sync_sk.add_argument("--git-name", default="")
     p_sync_sk.add_argument("--git-email", default="")
+    p_sync_sk.add_argument("--trailer", action="append", default=[], help="optional commit trailer line (repeatable)")
     p_sync_sk.add_argument("--dry-run", action="store_true")
     p_sync_sk.set_defaults(func=cmd_sync_skills)
 
@@ -1804,6 +1931,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cap.add_argument("--commit", action="store_true")
     p_cap.add_argument("--git-name", default="")
     p_cap.add_argument("--git-email", default="")
+    p_cap.add_argument("--trailer", action="append", default=[], help="optional commit trailer line (repeatable)")
     p_cap.add_argument("--dry-run", action="store_true")
     p_cap.set_defaults(func=cmd_capture)
 

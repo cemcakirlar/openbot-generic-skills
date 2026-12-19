@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import urllib.parse
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -28,6 +29,38 @@ def _run_git(
         timeout=timeout,
         check=False,
     )
+
+
+def git_remote_url(
+    repo_dir: Path,
+    remote: str = "origin",
+    *,
+    timeout: int = 10,
+) -> str | None:
+    """Return the configured URL for ``remote`` in ``repo_dir``, or ``None`` if unavailable."""
+    if not remote or remote.startswith("-"):
+        return None
+    try:
+        proc = _run_git(repo_dir, ["remote", "get-url", remote], timeout=timeout)
+    except OSError:
+        return None
+    if proc.returncode != 0:
+        return None
+    url = proc.stdout.strip()
+    if not url:
+        return None
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return url
+    if parts.scheme.lower() in ("http", "https") and parts.username is not None:
+        netloc = parts.hostname or ""
+        if parts.port is not None:
+            netloc += f":{parts.port}"
+        url = urllib.parse.urlunsplit(
+            (parts.scheme, netloc, parts.path, parts.query, parts.fragment)
+        )
+    return url or None
 
 
 def git_pull_ff(repo_dir: Path, *, timeout: int = 30) -> str:
@@ -77,9 +110,10 @@ def git_commit_paths(
     *,
     git_name: str = "",
     git_email: str = "",
+    trailers: Sequence[str] = (),
     timeout: int = 30,
 ) -> str:
-    """Stage and commit only ``rel_paths`` using optional per-commit identity."""
+    """Stage and commit only ``rel_paths`` using optional per-commit identity and trailers."""
     if not rel_paths:
         return "no files to commit"
     check_clean_staged_index(repo_dir, rel_paths, timeout=timeout)
@@ -91,12 +125,17 @@ def git_commit_paths(
     if diff.returncode == 0:
         return "no change to commit"
 
+    cleaned_trailers = [raw.strip() for raw in trailers if raw.strip()]
+    full_message = message.rstrip()
+    if cleaned_trailers:
+        full_message = f"{full_message}\n\n" + "\n".join(cleaned_trailers)
+
     args: list[str] = []
     if git_name:
         args.extend(["-c", f"user.name={git_name}"])
     if git_email:
         args.extend(["-c", f"user.email={git_email}"])
-    args.extend(["commit", "-m", message, "--", *rel_paths])
+    args.extend(["commit", "-m", full_message, "--", *rel_paths])
     commit = _run_git(repo_dir, args, timeout=timeout)
     if commit.returncode != 0:
         raise GitError(f"git commit failed: {commit.stderr.strip() or commit.stdout.strip()}")

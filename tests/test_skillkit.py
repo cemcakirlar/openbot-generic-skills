@@ -1432,7 +1432,7 @@ class InstallTests(unittest.TestCase):
         self.assertIn("| 3 | hindsight-setup | 1.0.0 | not installed |", proc.stdout)
         self.assertIn("| 4 | hindsight-memory | 1.1.1 | not installed |", proc.stdout)
         self.assertIn("| 5 | hindsight-value-check | 1.0.0 | not installed |", proc.stdout)
-        self.assertIn("| 6 | fleet-sync | 2.2.0 | not installed |", proc.stdout)
+        self.assertIn("| 6 | fleet-sync | 2.3.0 | not installed |", proc.stdout)
         self.assertIn("| 7 | comfyui-server-access | 1.0.0 | not installed |", proc.stdout)
         self.assertIn("other installed skills outside this repo:", proc.stdout)
         self.assertIn("| some-other-skill | 1 |", proc.stdout)
@@ -1473,7 +1473,7 @@ class InstallTests(unittest.TestCase):
         self.assertIn("| 3 | hindsight-setup | 1.0.0 |", proc.stdout)
         self.assertIn("| 4 | hindsight-memory | 1.1.1 |", proc.stdout)
         self.assertIn("| 5 | hindsight-value-check | 1.0.0 |", proc.stdout)
-        self.assertIn("| 6 | fleet-sync | 2.2.0 |", proc.stdout)
+        self.assertIn("| 6 | fleet-sync | 2.3.0 |", proc.stdout)
         self.assertIn("| 7 | comfyui-server-access | 1.0.0 |", proc.stdout)
         self.assertIn("install-guide <slug>", proc.stdout)
         self.assertIn("refresh-guide <slug>", proc.stdout)
@@ -2044,10 +2044,19 @@ class GitOpsTests(unittest.TestCase):
             "update a",
             git_name="Test",
             git_email="test@example.test",
+            trailers=["Co-authored-by: Helper <helper@example.test>"],
         )
         self.assertTrue(result)
         changed = self._git("show", "--name-only", "--pretty=format:", "HEAD").stdout.splitlines()
         self.assertEqual(changed, ["a.txt"])
+        body = self._git("log", "-1", "--format=%B").stdout
+        self.assertIn("Co-authored-by: Helper <helper@example.test>", body)
+
+    def test_git_remote_url_and_credential_redaction(self) -> None:
+        self.assertIsNone(git_ops.git_remote_url(self.repo))
+        self._git("remote", "add", "origin", "https://user:secret@example.test/org/repo.git")
+        self.assertEqual(git_ops.git_remote_url(self.repo), "https://example.test/org/repo.git")
+        self.assertIsNone(git_ops.git_remote_url(self.repo, "--bad"))
 
     def test_check_clean_staged_index_handles_non_ascii_paths(self) -> None:
         target = self.repo / "notlar-çğş.md"

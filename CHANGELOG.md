@@ -10,7 +10,7 @@ releases for now.
 ## [Unreleased]
 
 ### Added
-- **Shared library (`openbot_skillkit` `1.4.0`, `SKILLKIT_API = 1`)**: stdlib-only,
+- **Shared library (`openbot_skillkit` `1.5.0`, `SKILLKIT_API = 1`)**: stdlib-only,
   cross-platform (Linux, macOS, Windows) modules for shared paths (including
   `openbot_user_data_dirs`, `detect_openbot_config`, `slugify_host`, `slugify`,
   `default_os_name`, `detect_runtime`, `probe_openbot_config`,
@@ -48,10 +48,12 @@ releases for now.
   - `hindsight-setup` (`1.0.0`, `order: 20`)
   - `hindsight-memory` (`1.1.1`, `order: 30`)
   - `hindsight-value-check` (`1.0.0`, `order: 40`)
-  - `fleet-sync` (`2.2.0`, `order: 50`): register/unregister hosts, apply 3-tier
+  - `fleet-sync` (`2.3.0`, `order: 50`): register/unregister hosts, apply 3-tier
     composed `AGENTS.md` (`directives/`, `hosts/<host>/directives/`, and
-    `hosts/<host>/agents/<slug>/directives/`) and profile `title`/`description`
-    from `openbot-fleet`, mirror skill-injected directives via `sync-skills`,
+    `hosts/<host>/agents/<slug>/directives/`) and profile `name`/`title`/`description`
+    from `openbot-fleet`, auto-detect `fleet_repo_url` on `setup`, derive
+    deterministic per-agent commit identity (`git_email_domain` + optional
+    `--trailer`), mirror skill-injected directives via `sync-skills`,
     capture live changes back, and cleanly detach a host from the fleet via `leave`.
   - `comfyui-server-access` (`1.0.0`, `order: 60`): generic ComfyUI HTTP and
     WebSocket access (`health`, `run`, `queue`, `fetch`, `upload`, `discover`,

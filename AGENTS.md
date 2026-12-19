@@ -11,8 +11,9 @@ repository-level workflow.
 
 ## Where this checkout lives
 
-Clone or keep this repository at `developer/openbot-generic-skills` inside
-your **own** agent workspace, never in another agent's workspace and never in
+Clone or keep this repository **directly** at `developer/openbot-generic-skills`
+inside your **own** agent workspace (do not clone into the workspace root and
+move it afterwards), never in another agent's workspace and never in
 `.agents/skills/` or `.claude/skills/`. Use the repository URL the owner gave
 you, or the `repo_url` already recorded in the host config at
 `<Shared>/openbot-config/skills/openbot-generic-skills/config.json`. On a

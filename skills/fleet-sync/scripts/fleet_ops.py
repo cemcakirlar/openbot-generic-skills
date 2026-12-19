@@ -632,6 +632,52 @@ def match_live_agent(
     return None
 
 
+def resolve_commit_identity(
+    *,
+    host: str,
+    live_agents: list[dict[str, Any]],
+    cwd: Path | None = None,
+    git_name: str = "",
+    git_email: str = "",
+    git_email_domain: str = "",
+) -> tuple[str, str]:
+    """Derive deterministic per-agent git (name, email) from the calling workspace."""
+    explicit_name = git_name.strip()
+    explicit_email = git_email.strip()
+    if explicit_name and explicit_email:
+        return explicit_name, explicit_email
+
+    resolved_cwd = Path(cwd or Path.cwd()).expanduser().resolve()
+    caller: dict[str, Any] | None = None
+    for agent in live_agents:
+        raw_ws = str(agent.get("workspace") or "").strip()
+        if not raw_ws:
+            continue
+        try:
+            ws = Path(raw_ws).expanduser().resolve()
+        except OSError:
+            continue
+        if resolved_cwd == ws or files.is_within(resolved_cwd, ws):
+            caller = agent
+            break
+
+    if caller is None:
+        return explicit_name, explicit_email
+
+    agent_name = str(caller.get("name") or "").strip()
+    agent_id = str(caller.get("id") or "").strip()
+    agent_slug = (
+        skill_paths.slugify(agent_name, min_len=1, max_len=63)
+        or skill_paths.slugify(agent_id, min_len=1, max_len=63)
+        or "agent"
+    )
+    domain = git_email_domain.strip().lstrip("@").lower()
+    email_host = f"{host}.{domain}" if domain else host
+    resolved_name = explicit_name or agent_name or agent_slug
+    resolved_email = explicit_email or f"{agent_slug}@{email_host}"
+    return resolved_name, resolved_email
+
+
 def run_fleet_check(repo_dir: Path) -> None:
     checker = repo_dir / "scripts" / "check.py"
     if not checker.is_file():

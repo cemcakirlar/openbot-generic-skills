@@ -3,5 +3,6 @@
   "fleet_repo_url": "<repo-url>",
   "host": "my-host",
   "agents_root": "<agents-root>",
-  "openbot_config": "<openbot-config>"
+  "openbot_config": "<openbot-config>",
+  "git_email_domain": "example.test"
 }

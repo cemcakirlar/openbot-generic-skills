@@ -1067,6 +1067,77 @@ class FleetSyncSelftest(unittest.TestCase):
         self.assertEqual(json.loads(res_prune.stdout)["items"][0]["action"], "pruned")
         self.assertFalse(injected.exists())
 
+    def test_auto_repo_url_identity_and_name_sync(self) -> None:
+        # Configure origin with embedded credentials; setup should auto-detect and strip creds.
+        subprocess.run(
+            ["git", "-C", str(self.fleet_repo), "remote", "add", "origin", "https://user:tok@example.test/org/openbot-fleet.git"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        res_setup = self.run_skill(
+            "setup",
+            "--fleet-repo-path", str(self.fleet_repo),
+            "--host", "alpha-host",
+            "--agents-root", str(self.agents_root),
+            "--openbot-config", str(self.openbot_config),
+            "--git-email-domain", "example.test",
+            "--shared-root", str(self.shared),
+            "--json",
+        )
+        self.assertEqual(res_setup.returncode, 0, res_setup.stdout + res_setup.stderr)
+        cfg = json.loads(
+            (self.shared / "openbot-config" / "skills" / "fleet-sync" / "config.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(cfg["fleet_repo_url"], "https://example.test/org/openbot-fleet.git")
+        self.assertEqual(cfg["git_email_domain"], "example.test")
+
+        # Register from inside Alice's workspace: commit author and email derive automatically.
+        alice_ws = pathlib.Path(self.state.agents["agent-alpha01"]["workspacePath"])
+        res_reg = self.run_skill(
+            "register",
+            "--commit",
+            "--trailer", "Co-authored-by: Helper <helper@example.test>",
+            "--shared-root", str(self.shared),
+            "--json",
+            cwd=alice_ws,
+        )
+        self.assertEqual(res_reg.returncode, 0, res_reg.stdout + res_reg.stderr)
+        author = subprocess.run(
+            ["git", "-C", str(self.fleet_repo), "log", "-1", "--format=%an <%ae>"],
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        ).stdout.strip()
+        self.assertEqual(author, "Alice <alice@alpha-host.example.test>")
+        commit_body = subprocess.run(
+            ["git", "-C", str(self.fleet_repo), "log", "-1", "--format=%B"],
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        ).stdout
+        self.assertIn("Co-authored-by: Helper <helper@example.test>", commit_body)
+
+        # Updating profile.json name triggers drift and apply updates live agent name via API.
+        profile_path = self.fleet_repo / "hosts" / "alpha-host" / "agents" / "alice" / "profile.json"
+        profile = json.loads(profile_path.read_text(encoding="utf-8"))
+        profile["name"] = "Alice Prime"
+        profile_path.write_text(json.dumps(profile, indent=2) + "\n", encoding="utf-8")
+
+        res_status = self.run_skill("status", "--shared-root", str(self.shared), "--json")
+        self.assertEqual(res_status.returncode, 0, res_status.stdout + res_status.stderr)
+        alice_item = next(i for i in json.loads(res_status.stdout)["items"] if i["slug"] == "alice")
+        self.assertIn("name", alice_item["changes"])
+
+        res_apply = self.run_skill("apply", "--shared-root", str(self.shared), "--json")
+        self.assertEqual(res_apply.returncode, 0, res_apply.stdout + res_apply.stderr)
+        self.assertEqual(self.state.agents["agent-alpha01"]["name"], "Alice Prime")
+
+        res_verify = self.run_skill("verify", "--shared-root", str(self.shared), "--json")
+        self.assertEqual(res_verify.returncode, 0, res_verify.stdout + res_verify.stderr)
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(FleetSyncSelftest)
