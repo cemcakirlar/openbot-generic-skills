@@ -1435,7 +1435,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("| # | Skill | Version | Install state | Description |", proc.stdout)
         self.assertIn("| 1 | dokploy-panel-access | 2.0.1 | installed, behind/differs from repo (refresh to update)", proc.stdout)
-        self.assertIn("| 2 | dokploy-openbot-setup | 1.2.1 | not installed |", proc.stdout)
+        self.assertIn("| 2 | dokploy-openbot-setup | 1.3.0 | not installed |", proc.stdout)
         self.assertIn("| 3 | hindsight-setup | 1.0.1 | not installed |", proc.stdout)
         self.assertIn("| 4 | hindsight-memory | 1.1.2 | not installed |", proc.stdout)
         self.assertIn("| 5 | hindsight-value-check | 1.0.1 | not installed |", proc.stdout)
@@ -1477,7 +1477,7 @@ class InstallTests(unittest.TestCase):
         self.assertIn("skill install method: OpenBot local skill tools only", proc.stdout)
         self.assertIn("| # | Skill | Version | Description |", proc.stdout)
         self.assertIn("| 1 | dokploy-panel-access | 2.0.1 |", proc.stdout)
-        self.assertIn("| 2 | dokploy-openbot-setup | 1.2.1 |", proc.stdout)
+        self.assertIn("| 2 | dokploy-openbot-setup | 1.3.0 |", proc.stdout)
         self.assertIn("| 3 | hindsight-setup | 1.0.1 |", proc.stdout)
         self.assertIn("| 4 | hindsight-memory | 1.1.2 |", proc.stdout)
         self.assertIn("| 5 | hindsight-value-check | 1.0.1 |", proc.stdout)
@@ -2603,6 +2603,39 @@ class OpenBotSettingsTests(unittest.TestCase):
             self.skipTest("directory symlinks unavailable")
         with self.assertRaises(obs.SettingsError):
             obs.load_effective_settings(self.fleet, "alpha")
+
+    def test_dokploy_apply_staged_parity_and_execution(self) -> None:
+        import importlib.util
+        from openbot_skillkit.integrations import openbot_settings as obs
+
+        runner_path = (
+            REPO_ROOT / "skills" / "dokploy-openbot-setup" / "templates" / "docker" / "apply_staged.py"
+        )
+        spec = importlib.util.spec_from_file_location("apply_staged_runner", runner_path)
+        assert spec is not None and spec.loader is not None
+        runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(runner)
+
+        self.assertEqual(runner.ALLOWED_FILE_VERSIONS, obs.ALLOWED_FILE_VERSIONS)
+        self.assertEqual(runner.SHARED_INSTRUCTIONS_MAX_UTF16, obs.SHARED_INSTRUCTIONS_MAX_UTF16)
+
+        self._write_md("directives/10-rule.md", "Container rule.\n")
+        shared_payload, shared_meta = obs.compose_shared_instructions(self.fleet, "alpha")
+        targets = obs.render_target_files({"timezone": "UTC"}, shared_payload, {})
+        stage_dir = self.tmp / "shared-stage" / "staged-settings"
+        obs.stage_settings(stage_dir, targets, shared_meta=shared_meta)
+        rc = runner.apply_staged(stage_dir, self.cfg)
+        self.assertEqual(rc, 0)
+        self.assertTrue(obs.is_shared_instructions_applied(self.cfg, str(shared_meta["sha256"])))
+        self.assertEqual(json.loads((self.cfg / "openbot-server-timezone-v1.json").read_text("utf-8"))["timezone"], "UTC")
+
+        # Tampered bundle returns non-zero and quarantines under failed/.
+        obs.stage_settings(stage_dir, targets, shared_meta=shared_meta)
+        (stage_dir / "openbot-server-timezone-v1.json").write_text('{"version":1,"timezone":"Bad/Zone"}\n', encoding="utf-8")
+        rc_bad = runner.apply_staged(stage_dir, self.cfg)
+        self.assertEqual(rc_bad, 1)
+        self.assertFalse(stage_dir.exists())
+        self.assertTrue((self.tmp / "shared-stage" / "failed").is_dir())
 
 
 if __name__ == "__main__":

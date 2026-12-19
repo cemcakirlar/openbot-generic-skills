@@ -10,6 +10,13 @@ releases for now.
 ## [Unreleased]
 
 ### Added
+- **`dokploy-openbot-setup` `1.3.0` (read-only boot `apply_staged.py` runner)**:
+  added standalone stdlib `templates/docker/apply_staged.py` (included in
+  `render-docker`), explicitly installed `python3` in the Dockerfile template,
+  baked `apply_staged.py` into the read-only image layer (`root:root`,
+  never executing code from agent-writable shared volumes), and invoked it
+  fail-safe before `exec` with explicit `--stage-dir` and `--openbot-config`
+  paths (plus parity test against `openbot_settings.ALLOWED_FILE_VERSIONS`).
 - **`fleet-sync` `2.4.0` (OS-agnostic settings & `shared_instructions` integration)**:
   added `settings-verify`, `settings-apply` (`preseed`/`stage`/`when-stopped`),
   `settings-apply-staged`, `settings-capture` (strips `autoApproveOverrides`),

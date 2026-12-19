@@ -65,11 +65,11 @@ from openbot_skillkit.integrations.dokploy import (  # noqa: E402
 import container_ops as ops  # noqa: E402
 
 SLUG = "dokploy-openbot-setup"
-VERSION = "1.2.1"
+VERSION = "1.3.0"
 DEFAULT_BASE_IMAGE = "ghcr.io/nightly-labs/openbot:latest"
 DEFAULT_COMPOSE_DIR_PATTERN = "docker/{slug}"
 DOCKER_TEMPLATES_DIR = SCRIPTS_DIR.parent / "templates" / "docker"
-DOCKER_TEMPLATE_FILES = ("docker-compose.yml", "Dockerfile")
+DOCKER_TEMPLATE_FILES = ("docker-compose.yml", "Dockerfile", "apply_staged.py")
 DOCKER_PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-zA-Z0-9_]+)\s*\}\}")
 SAFE_IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}$")
 SAFE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
