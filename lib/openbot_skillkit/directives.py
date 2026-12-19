@@ -11,7 +11,7 @@ import json
 import os
 import pathlib
 import re
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 OPENING_FENCE_RE = re.compile(r"\A---[ \t]*\n")
@@ -160,25 +160,113 @@ def update_frontmatter_fields(raw: str, updates: Mapping[str, str | bool | int])
 
 def list_fragment_files(folder: pathlib.Path) -> list[pathlib.Path]:
     """Return ordered Markdown fragment paths recursively inside a directives/ directory."""
+    return [path for _, path in list_fragment_relpaths(folder)]
+
+
+def normalize_markdown(text: str) -> str:
+    """Strip UTF-8 BOM and normalize line endings to LF."""
+    return text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def utf16_len(text: str) -> int:
+    """Return length in UTF-16 code units, matching JavaScript ``String.length``."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def list_fragment_relpaths(folder: pathlib.Path) -> list[tuple[str, pathlib.Path]]:
+    """Return ``(posix_relpath, path)`` pairs sorted alphabetically, rejecting case collisions."""
     if not folder.exists():
         return []
     if folder.is_symlink():
         raise DirectiveError(f"{folder} must not be a symlink")
     if not folder.is_dir():
         raise DirectiveError(f"{folder} is not a directory")
-    found: list[pathlib.Path] = []
-    for path in sorted(folder.iterdir(), key=lambda p: p.name):
-        if path.name.startswith((".", "_", "-")):
-            continue
-        if path.is_symlink():
-            raise DirectiveError(f"directive entry must not be a symlink: {path}")
-        if path.is_dir():
-            found.extend(list_fragment_files(path))
-            continue
-        if not path.is_file() or path.suffix != ".md":
-            continue
-        found.append(path)
+    found: list[tuple[str, pathlib.Path]] = []
+    seen_folded: dict[str, str] = {}
+
+    def _walk(current: pathlib.Path, prefix: str) -> None:
+        for path in sorted(current.iterdir(), key=lambda p: p.name):
+            if path.name.startswith((".", "_", "-")):
+                continue
+            if path.is_symlink():
+                raise DirectiveError(f"directive entry must not be a symlink: {path}")
+            rel = f"{prefix}/{path.name}" if prefix else path.name
+            if path.is_dir():
+                _walk(path, rel)
+                continue
+            if not path.is_file() or path.suffix != ".md":
+                continue
+            folded = rel.casefold()
+            if folded in seen_folded:
+                raise DirectiveError(
+                    f"case-insensitive directive path collision: {seen_folded[folded]!r} vs {rel!r}"
+                )
+            seen_folded[folded] = rel
+            found.append((rel, path))
+
+    _walk(folder, "")
+    found.sort(key=lambda item: item[0])
     return found
+
+
+def compose_layered_directives(
+    layers: Sequence[tuple[str, pathlib.Path]],
+) -> tuple[str, list[dict[str, object]]]:
+    """Compose ordered directive layers using POSIX relative-path overrides.
+
+    ``enabled: false`` retains its standard meaning and is always ignored.
+    Only enabled files participate in override resolution: a later layer's
+    enabled file replaces an earlier layer's enabled file at the same relative
+    path (even when the later body is empty, which clears that slot).
+    """
+    active: dict[str, tuple[str, str]] = {}
+    entries: list[dict[str, object]] = []
+    seen_folded: dict[str, str] = {}
+
+    for layer_name, folder in layers:
+        for rel, path in list_fragment_relpaths(folder):
+            folded = rel.casefold()
+            if folded in seen_folded and seen_folded[folded] != rel:
+                raise DirectiveError(
+                    f"cross-layer case-insensitive directive path collision: "
+                    f"{seen_folded[folded]!r} vs {rel!r}"
+                )
+            seen_folded[folded] = rel
+            raw = normalize_markdown(path.read_text(encoding="utf-8"))
+            enabled, meta, body = parse_fragment(raw)
+            body_clean = body.strip()
+            if not enabled:
+                entries.append(
+                    {
+                        "layer": layer_name,
+                        "relpath": rel,
+                        "enabled": False,
+                        "status": "disabled_ignored",
+                        "chars_utf16": 0,
+                        "reason": meta.get("reason", ""),
+                    }
+                )
+                continue
+
+            had_prior = rel in active
+            if had_prior:
+                status = "override" if body_clean else "override_clear"
+            else:
+                status = "active" if body_clean else "empty"
+            active[rel] = (layer_name, body_clean)
+            entries.append(
+                {
+                    "layer": layer_name,
+                    "relpath": rel,
+                    "enabled": True,
+                    "status": status,
+                    "chars_utf16": utf16_len(body_clean),
+                    "reason": meta.get("reason", ""),
+                }
+            )
+
+    parts = [active[rel][1] for rel in sorted(active) if active[rel][1]]
+    return "\n\n".join(parts), entries
 
 
 def render_template(

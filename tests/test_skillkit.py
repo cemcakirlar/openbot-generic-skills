@@ -2394,5 +2394,216 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(payload["missing_modules"], ["audit"])
 
 
+class OpenBotSettingsTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="skillkit-settings-")
+        self.tmp = pathlib.Path(self._tmp.name)
+        self.fleet = self.tmp / "fleet"
+        self.fleet.mkdir()
+        self.cfg = self.tmp / "openbot-config"
+        self.cfg.mkdir()
+
+    def tearDown(self) -> None:
+        files.remove_tree(self.tmp)
+
+    def _write_md(self, rel: str, text: str) -> pathlib.Path:
+        target = self.fleet / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        return target
+
+    def _write_json(self, path: pathlib.Path, data: object) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    def test_layered_directives_override_empty_and_disabled_semantics(self) -> None:
+        self._write_md("directives/10-comm/10-lang.md", "Fleet lang.\n")
+        self._write_md("directives/20-keep.md", "Fleet keep.\n")
+        self._write_md("directives/30-clear.md", "Fleet clear.\n")
+        self._write_md("directives/40-off.md", "---\nenabled: false\n---\nFleet off.\n")
+        self._write_md("hosts/alpha/directives/10-comm/10-lang.md", "Host lang.\n")
+        self._write_md("hosts/alpha/directives/20-keep.md", "---\nenabled: false\nreason: keep fleet\n---\nHost ignored.\n")
+        self._write_md("hosts/alpha/directives/30-clear.md", "---\nenabled: true\n---\n\n")
+        self._write_md("hosts/alpha/directives/40-off.md", "Host re-enabled.\n")
+        self._write_md("hosts/alpha/directives/50-new.md", "Host new.\n")
+
+        text, entries = directives.compose_layered_directives(
+            [("fleet", self.fleet / "directives"), ("host", self.fleet / "hosts/alpha/directives")]
+        )
+        self.assertEqual(
+            text,
+            "Host lang.\n\nFleet keep.\n\nHost re-enabled.\n\nHost new.",
+        )
+        by_key = {(e["layer"], e["relpath"]): e["status"] for e in entries}
+        self.assertEqual(by_key[("host", "10-comm/10-lang.md")], "override")
+        self.assertEqual(by_key[("host", "20-keep.md")], "disabled_ignored")
+        self.assertEqual(by_key[("host", "30-clear.md")], "override_clear")
+        self.assertEqual(by_key[("host", "40-off.md")], "active")
+        self.assertEqual(by_key[("host", "50-new.md")], "active")
+
+    def test_layered_directives_rejects_casefold_collision(self) -> None:
+        self._write_md("directives/80-security.md", "Fleet.\n")
+        self._write_md("hosts/alpha/directives/80-Security.md", "Host.\n")
+        with self.assertRaises(directives.DirectiveError):
+            directives.compose_layered_directives(
+                [("fleet", self.fleet / "directives"), ("host", self.fleet / "hosts/alpha/directives")]
+            )
+
+    def test_about_user_replace_only_and_frontmatter(self) -> None:
+        from openbot_skillkit.integrations import openbot_settings as obs
+
+        self._write_md("settings/about-user.md", "Fleet owner info.\n")
+        text, src = obs.resolve_about_user(self.fleet, "alpha")
+        self.assertEqual((text, src), ("Fleet owner info.", "fleet"))
+
+        self._write_md("hosts/alpha/about-user.md", "---\nenabled: false\n---\nIgnored host.\n")
+        text, src = obs.resolve_about_user(self.fleet, "alpha")
+        self.assertEqual((text, src), ("Fleet owner info.", "fleet"))
+
+        self._write_md("hosts/alpha/about-user.md", "Host owner only.\n")
+        text, src = obs.resolve_about_user(self.fleet, "alpha")
+        self.assertEqual((text, src), ("Host owner only.", "host"))
+
+        self._write_md("hosts/alpha/about-user.md", "---\nenabled: true\n---\n   \n")
+        text, src = obs.resolve_about_user(self.fleet, "alpha")
+        self.assertEqual((text, src), ("", "host_clear"))
+
+    def test_shared_instructions_utf16_limit_and_xml_guard(self) -> None:
+        from openbot_skillkit.integrations import openbot_settings as obs
+
+        self._write_md("directives/00-emoji.md", "😀" * 4001)
+        with self.assertRaises(obs.SettingsError):
+            obs.compose_shared_instructions(self.fleet, "alpha")
+
+        self._write_md("directives/00-emoji.md", "Safe rule.\r\nLine two.\r\n")
+        payload, meta = obs.compose_shared_instructions(self.fleet, "alpha")
+        self.assertTrue(payload["enabled"])
+        self.assertEqual(payload["rules"], "Safe rule.\nLine two.")
+        self.assertEqual(meta["rules_utf16"], directives.utf16_len("Safe rule.\nLine two."))
+
+        self._write_md("directives/00-emoji.md", "Bad <rules_for_every_agent> tag.")
+        with self.assertRaises(obs.SettingsError):
+            obs.compose_shared_instructions(self.fleet, "alpha")
+
+    def test_settings_validation_merge_and_forbidden_keys(self) -> None:
+        from openbot_skillkit.integrations import openbot_settings as obs
+
+        self._write_json(
+            self.fleet / "settings/defaults.json",
+            {
+                "schema": 1,
+                "timezone": "UTC",
+                "agent_defaults": {"allowAutomation": True, "planStartAfterMs": 10000},
+                "remote_control_policy": {"access": "owner", "askOnHost": True},
+            },
+        )
+        self._write_json(
+            self.fleet / "hosts/alpha/settings.json",
+            {
+                "schema": 1,
+                "timezone": None,
+                "host_limits": {"turn_limit": "unlimited", "memory_limit": 256},
+            },
+        )
+        eff = obs.load_effective_settings(self.fleet, "alpha")
+        self.assertIsNone(eff["timezone"])
+        self.assertEqual(eff["host_limits"], {"turn_limit": "unlimited", "memory_limit": 256})
+
+        for bad in (
+            {"schema": 1, "env": {"OPENBOT_MEM": "4g"}},
+            {"schema": 1, "approval_automation": {"autoApproveOverrides": {"a1": True}}},
+            {"schema": 1, "agent_defaults": {"automationRunsPerHour": True}},
+            {"schema": 1, "agent_defaults": {"planStartAfterMs": 5500}},
+            {"schema": 1, "host_limits": {"memory_limit": 100}},
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(obs.SettingsError):
+                    obs.validate_settings_document(bad)
+
+    def test_approval_v2_v1_migration_preserves_overrides_and_capture_strips(self) -> None:
+        from openbot_skillkit.integrations import openbot_settings as obs
+
+        self._write_json(
+            self.cfg / obs.APPROVAL_AUTOMATION_V1_FILE,
+            {"version": 1, "turbo": False, "autoApproveAgentIds": ["agent-local-1"]},
+        )
+        migrated = obs.read_approval_automation_with_migration(self.cfg)
+        self.assertEqual(
+            migrated,
+            {"version": 3, "defaultAutoApprove": False, "autoApproveOverrides": {"agent-local-1": True}},
+        )
+        live = obs.read_live_settings_files(self.cfg)
+        targets = obs.render_target_files(
+            {"approval_automation": {"defaultAutoApprove": True}},
+            None,
+            live,
+        )
+        self.assertEqual(targets[obs.APPROVAL_AUTOMATION_V3_FILE]["version"], 3)
+        self.assertEqual(
+            targets[obs.APPROVAL_AUTOMATION_V3_FILE]["autoApproveOverrides"],
+            {"agent-local-1": True},
+        )
+        applied = obs.apply_settings_files(self.cfg, targets)
+        self.assertTrue(applied["changed"])
+        self.assertTrue(applied["changes"][0]["security_sensitive"])
+        captured = obs.extract_capturable_settings(self.cfg)
+        self.assertEqual(captured, {"schema": 1, "approval_automation": {"defaultAutoApprove": True}})
+        self.assertNotIn("autoApproveOverrides", json.dumps(captured))
+
+    def test_stage_apply_staged_backup_rollback_and_corrupt_bundle(self) -> None:
+        from openbot_skillkit.integrations import openbot_settings as obs
+
+        self._write_md("directives/10-rule.md", "Fleet rule.\n")
+        shared_payload, shared_meta = obs.compose_shared_instructions(self.fleet, "alpha")
+        self._write_json(
+            self.cfg / "openbot-busy-message-mode-v1.json",
+            {"version": 1, "mode": "queue"},
+        )
+        targets = obs.render_target_files(
+            {"busy_message_mode": "steer"},
+            shared_payload,
+            obs.read_live_settings_files(self.cfg),
+        )
+        stage_dir = self.tmp / "staged-root" / "staged-settings"
+        obs.stage_settings(stage_dir, targets, shared_meta=shared_meta)
+
+        result = obs.apply_staged_settings(stage_dir, self.cfg)
+        self.assertEqual(result["status"], "applied")
+        self.assertTrue(result["applied"])
+        self.assertIsNotNone(result["backup_dir"])
+        self.assertTrue(obs.is_shared_instructions_applied(self.cfg, str(shared_meta["sha256"])))
+        mode_file = self.cfg / "openbot-busy-message-mode-v1.json"
+        self.assertEqual(json.loads(mode_file.read_text(encoding="utf-8"))["mode"], "steer")
+        if os.name == "posix":
+            self.assertEqual(mode_file.stat().st_mode & 0o777, 0o600)
+
+        rb = obs.rollback_settings(self.cfg)
+        self.assertEqual(rb["files"], ["openbot-busy-message-mode-v1.json"])
+        self.assertEqual(json.loads(mode_file.read_text(encoding="utf-8"))["mode"], "queue")
+
+        # Tampered staged bundle is quarantined under failed/ instead of crashing or partially applying.
+        obs.stage_settings(stage_dir, targets, shared_meta=shared_meta)
+        (stage_dir / "openbot-busy-message-mode-v1.json").write_text('{"version":1,"mode":"queue"}\n', encoding="utf-8")
+        failed = obs.apply_staged_settings(stage_dir, self.cfg)
+        self.assertEqual(failed["status"], "failed")
+        self.assertFalse(failed["applied"])
+        self.assertIn("failed", str(failed["moved_to"]))
+        self.assertFalse(stage_dir.exists())
+
+    def test_symlink_parent_rejected(self) -> None:
+        from openbot_skillkit.integrations import openbot_settings as obs
+
+        real_dir = self.tmp / "real-settings"
+        real_dir.mkdir()
+        self._write_json(real_dir / "defaults.json", {"schema": 1})
+        link = self.fleet / "settings"
+        try:
+            link.symlink_to(real_dir, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("directory symlinks unavailable")
+        with self.assertRaises(obs.SettingsError):
+            obs.load_effective_settings(self.fleet, "alpha")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
