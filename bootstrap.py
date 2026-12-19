@@ -94,7 +94,7 @@ import doctor as doctor_mod  # noqa: E402
 
 
 SLUG = "openbot-generic-skills"
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 SUMMARY = (
     "Set up the shared openbot_skillkit on this host, report repository readiness "
     "with the skill catalog and recommended install order, and wait for the owner "
@@ -560,7 +560,7 @@ def build_catalog(repo_root: str | os.PathLike[str] = REPO_ROOT) -> list[dict[st
         entry: dict[str, Any] = {
             "slug": slug,
             "name": described.get("name") or front.get("name") or slug,
-            "version": described.get("version"),
+            "version": described.get("version") or front.get("version"),
             "summary": summary,
             "commands": commands,
             "order": order,

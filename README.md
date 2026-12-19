@@ -41,7 +41,8 @@ openbot-generic-skills/
 │   ├── hindsight-memory/            # agent memory behavior, bank from AGENTS.md
 │   ├── hindsight-value-check/       # read-only memory quality/cost audit
 │   └── fleet-sync/                  # register/apply/capture AGENTS.md + profiles with openbot-fleet
-│   └── comfyui-server-access/       # HTTP/WS access to ComfyUI servers (health/run/queue/fetch/upload/discover/request)
+│   ├── comfyui-server-access/       # HTTP/WS access to ComfyUI servers (health/run/queue/fetch/upload/discover/request)
+│   └── openbot-linked-servers/      # guidance skill for MCP Server links & persistent task threads
 └── tests/                           # library, Hindsight integration, doctor tests and fixtures
 ```
 

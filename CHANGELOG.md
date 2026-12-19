@@ -41,7 +41,7 @@ releases for now.
   rules, `skillkit_bootstrap.py` parity, the common skill contract, optional
   skill-injected `directives/` rules, portability/security checks, and test
   commands (linked from `README.md` and `AGENTS.md`).
-- **Repository entry point (`bootstrap.py` `1.2.0`)**: skill-contract CLI
+- **Repository entry point (`bootstrap.py` `1.2.1`)**: skill-contract CLI
   (`describe`, `setup`, `status`, `gate`, `doctor`, `audit`, `catalog`,
   `install-guide`, `refresh-guide`, `verify`, `uninstall`, `selftest`) and
   runtime library resolution with non-automatic `ASK:` recovery options.
@@ -72,6 +72,10 @@ releases for now.
     `request`) built on `openbot_skillkit.integrations.comfyui` and `net.open_url`
     (redirect refusal, loopback proxy bypass, Vault-backed `headers_from_keys`,
     atomic downloads, and `--dry-run` on all actions).
+  - `openbot-linked-servers` (`1.0.0`, `order: 70`): guidance-only skill for
+    confirming target server/agent and exchanging tasks across linked OpenBot
+    servers over MCP through one persistent task thread (`bootstrap.py` now
+    reads frontmatter `version` when a skill has no `scripts/skill.py`).
 - **CI (`.github/workflows/ci.yml`)**: manual `workflow_dispatch` running
   `python bootstrap.py selftest` across `ubuntu-latest`, `windows-latest`, and
   `macos-latest`.
