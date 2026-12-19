@@ -10,6 +10,18 @@ releases for now.
 ## [Unreleased]
 
 ### Added
+- **OS-agnostic OpenBot settings & layered directives (`openbot_skillkit` `1.8.0`)**:
+  added `directives.compose_layered_directives` (`enabled: false` ignored as
+  before; only enabled files participate in POSIX relative-path overrides, empty
+  enabled host files clear slots, casefold collision checks, CRLF normalization,
+  and UTF-16 code-unit length helper) and
+  `openbot_skillkit.integrations.openbot_settings` (allowlisted `settings.json`
+  validation, `null`-aware deep-merge, replace-only `about-user.md`,
+  `shared_instructions` UTF-16 `<= 8,000` guard and XML-tag check, approval
+  `v3`/`v2`/`v1` migration preserving `autoApproveOverrides`, capture stripping
+  host-local IDs, `private=True` `0o600` atomic writes, backups/rollback,
+  SHA-256-manifested `stage`/`apply-staged` with `applied/` and `failed/`
+  archiving, cross-process lock, and conservative liveness detection).
 - **Command audit log (`openbot_skillkit.audit`, `bootstrap.py audit`)**:
   append-only, secret-redacted, rotating JSONL audit trail at
   `<Shared>/openbot-config/logs/audit.jsonl` (`0o600` via `fchmod`, 5 MB × 3
