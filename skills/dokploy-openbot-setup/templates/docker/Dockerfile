@@ -22,6 +22,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     xterm \
     adwaita-icon-theme \
     curl \
+    python3 \
     xz-utils \
  && rm -rf /var/lib/apt/lists/*
 
@@ -59,9 +60,18 @@ RUN set -eux; \
       "$(node -v)" "$(pnpm -v)" "$(git --version)" \
       > /usr/local/share/openbot-toolchain.txt
 
-# Wrapper that starts xfce4-session once OpenBot's virtual display (:1) is ready.
+# Bake read-only staged-settings runner into the image (never execute code from /data).
+COPY --chown=root:root --chmod=0755 apply_staged.py /usr/local/lib/openbot-fleet/apply_staged.py
+
+# Wrapper that applies staged OpenBot settings (fail-safe) and starts xfce4-session once :1 is ready.
 RUN printf '%s\n' \
   '#!/bin/bash' \
+  'if [ -d /data/OpenBot/Shared/openbot-config/skills/fleet-sync/staged-settings ]; then' \
+  '  python3 /usr/local/lib/openbot-fleet/apply_staged.py \' \
+  '    --stage-dir /data/OpenBot/Shared/openbot-config/skills/fleet-sync/staged-settings \' \
+  '    --openbot-config /data/.config/OpenBot \' \
+  '    || echo "[warn] apply_staged failed; continuing boot" >&2' \
+  'fi' \
   '(' \
   '  for i in $(seq 1 60); do' \
   '    if xdpyinfo -display :1 >/dev/null 2>&1; then' \
