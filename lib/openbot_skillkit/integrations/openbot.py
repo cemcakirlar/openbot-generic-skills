@@ -361,6 +361,27 @@ def _read_agent_instructions(
     return instructions_path, instructions_text
 
 
+def extract_runtime_snapshot(merged: Mapping[str, Any]) -> dict[str, str | None] | None:
+    """Return a read-only ``{provider, model, reasoning_effort}`` snapshot (never account IDs)."""
+    raw_provider = merged.get("provider")
+    provider: str | None = None
+    if isinstance(raw_provider, str) and raw_provider.strip():
+        provider = raw_provider.strip()
+    elif isinstance(raw_provider, Mapping):
+        for key in ("id", "name", "slug"):
+            val = raw_provider.get(key)
+            if isinstance(val, str) and val.strip():
+                provider = val.strip()
+                break
+    raw_model = merged.get("model")
+    model = raw_model.strip() if isinstance(raw_model, str) and raw_model.strip() else None
+    raw_effort = merged.get("reasoningEffort")
+    effort = raw_effort.strip() if isinstance(raw_effort, str) and raw_effort.strip() else None
+    if provider is None and model is None and effort is None:
+        return None
+    return {"provider": provider, "model": model, "reasoning_effort": effort}
+
+
 def _build_live_agent(
     *,
     aid: str,
@@ -379,6 +400,7 @@ def _build_live_agent(
     ws = resolve_workspace(agents_root, aid, merged)
     api_accessible = api_row is not None
     instructions_path, instructions_text = _read_agent_instructions(conn, aid, ws, api_accessible)
+    runtime = extract_runtime_snapshot(merged)
     return (
         {
             "id": aid,
@@ -390,6 +412,7 @@ def _build_live_agent(
             "instructions_path": instructions_path,
             "instructions_text": instructions_text,
             "api_accessible": api_accessible,
+            "runtime": runtime,
         },
         warnings,
     )

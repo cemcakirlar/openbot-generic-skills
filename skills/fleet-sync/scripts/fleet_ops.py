@@ -502,12 +502,19 @@ def plan_skill_directives(
 
 def read_fleet_directives(repo_dir: Path, host: str) -> tuple[str, str]:
     require_host_slug(host)
-    fleet_text = render_fragments_dir(repo_dir / "directives")
     host_root = repo_dir / "hosts" / host
     if host_root.is_symlink():
         raise FleetError(f"hosts/{host} must not be a symlink")
-    host_text = render_fragments_dir(host_root / "directives")
-    return fleet_text, host_text
+    try:
+        rules_text, _ = directives_mod.compose_layered_directives(
+            [
+                ("fleet", repo_dir / "directives"),
+                ("host", host_root / "directives"),
+            ]
+        )
+    except directives_mod.DirectiveError as exc:
+        raise FleetError(str(exc)) from exc
+    return rules_text, ""
 
 
 def load_fleet_host(repo_dir: Path, host: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:

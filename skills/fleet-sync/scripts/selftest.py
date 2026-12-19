@@ -1186,6 +1186,99 @@ class FleetSyncSelftest(unittest.TestCase):
         alice_item = next(i for i in json.loads(res_drift.stdout)["items"] if i["slug"] == "alice")
         self.assertIn("AGENTS.md", alice_item["changes"])
 
+    def test_settings_lifecycle_transition_runtime_and_leave(self) -> None:
+        # Give alice a live runtime model + account ID (account ID must never be captured).
+        self.state.agents["agent-alpha01"]["provider"] = "anthropic"
+        self.state.agents["agent-alpha01"]["model"] = "claude-sonnet-4-5"
+        self.state.agents["agent-alpha01"]["reasoningEffort"] = "high"
+        self.state.agents["agent-alpha01"]["providerAccountId"] = "acct-secret-local"
+        self.state.write_db()
+
+        (self.fleet_repo / "settings").mkdir(parents=True, exist_ok=True)
+        (self.fleet_repo / "settings" / "defaults.json").write_text(
+            json.dumps({"schema": 1, "timezone": "UTC", "busy_message_mode": "steer"}) + "\n",
+            encoding="utf-8",
+        )
+        (self.fleet_repo / "settings" / "about-user.md").write_text("Fleet Owner.\n", encoding="utf-8")
+
+        res_setup = self.run_skill(
+            "setup",
+            "--fleet-repo-path", str(self.fleet_repo),
+            "--host", "alpha-host",
+            "--agents-root", str(self.agents_root),
+            "--openbot-config", str(self.openbot_config),
+            "--shared-root", str(self.shared),
+            "--json",
+        )
+        self.assertEqual(res_setup.returncode, 0, res_setup.stdout + res_setup.stderr)
+        res_reg = self.run_skill("register", "--shared-root", str(self.shared), "--json")
+        self.assertEqual(res_reg.returncode, 0, res_reg.stdout + res_reg.stderr)
+
+        prof_path = self.fleet_repo / "hosts" / "alpha-host" / "agents" / "alice" / "profile.json"
+        prof = json.loads(prof_path.read_text(encoding="utf-8"))
+        self.assertEqual(
+            prof["runtime"],
+            {"provider": "anthropic", "model": "claude-sonnet-4-5", "reasoning_effort": "high"},
+        )
+        self.assertNotIn("acct-secret-local", prof_path.read_text(encoding="utf-8"))
+
+        # Before shared_instructions is applied, apply keeps fleet directives inside AGENTS.md (zero gap).
+        res_apply1 = self.run_skill("apply", "--shared-root", str(self.shared), "--json")
+        self.assertEqual(res_apply1.returncode, 0, res_apply1.stdout + res_apply1.stderr)
+        alice_md = pathlib.Path(self.state.agents["agent-alpha01"]["workspacePath"]) / "AGENTS.md"
+        self.assertIn("Follow shared behavior directives.", alice_md.read_text(encoding="utf-8"))
+
+        # Changing read-only runtime in profile.json must NOT trigger drift on verify.
+        prof["runtime"]["model"] = "different-model"
+        prof_path.write_text(json.dumps(prof, indent=2) + "\n", encoding="utf-8")
+        res_sv = self.run_skill("settings-verify", "--shared-root", str(self.shared), "--json")
+        self.assertEqual(res_sv.returncode, 3, res_sv.stdout + res_sv.stderr)
+
+        # Prime gate state once, then add restart-only settings drift; gate must NOT wake agent.
+        self.run_skill("gate", "--shared-root", str(self.shared), "--json")
+        (self.fleet_repo / "settings" / "defaults.json").write_text(
+            json.dumps({"schema": 1, "timezone": "Europe/Istanbul", "busy_message_mode": "steer"}) + "\n",
+            encoding="utf-8",
+        )
+        res_gate = self.run_skill("gate", "--shared-root", str(self.shared), "--dry-run", "--json")
+        self.assertEqual(res_gate.returncode, 0, res_gate.stdout + res_gate.stderr)
+        gate_decision = json.loads(res_gate.stdout.strip().splitlines()[-1])
+        self.assertFalse(gate_decision["wakeAgent"])
+
+        # when-stopped refuses while fake OpenBot automation listener is active (exit 2).
+        res_blocked = self.run_skill(
+            "settings-apply", "--mode", "when-stopped", "--shared-root", str(self.shared), "--json"
+        )
+        self.assertEqual(res_blocked.returncode, 2, res_blocked.stdout + res_blocked.stderr)
+        self.assertEqual(json.loads(res_blocked.stdout)["reason"], "openbot_running")
+
+        # stage + apply-staged promotes settings & shared_instructions with applied marker.
+        res_stage = self.run_skill(
+            "settings-apply", "--mode", "stage", "--shared-root", str(self.shared), "--json"
+        )
+        self.assertEqual(res_stage.returncode, 0, res_stage.stdout + res_stage.stderr)
+        res_promote = self.run_skill("settings-apply-staged", "--shared-root", str(self.shared), "--json")
+        self.assertEqual(res_promote.returncode, 0, res_promote.stdout + res_promote.stderr)
+        self.assertTrue(json.loads(res_promote.stdout)["applied"])
+
+        shared_file = self.openbot_config / "openbot-server-shared-instructions-v1.json"
+        shared_doc = json.loads(shared_file.read_text(encoding="utf-8"))
+        self.assertTrue(shared_doc["enabled"])
+        self.assertEqual(shared_doc["aboutUser"], "Fleet Owner.")
+        self.assertIn("Follow shared behavior directives.", shared_doc["rules"])
+
+        # Once marker matches, apply shrinks AGENTS.md to agent-only directives and verify exits 0!
+        res_apply2 = self.run_skill("apply", "--shared-root", str(self.shared), "--json")
+        self.assertEqual(res_apply2.returncode, 0, res_apply2.stdout + res_apply2.stderr)
+        self.assertNotIn("Follow shared behavior directives.", alice_md.read_text(encoding="utf-8"))
+        res_verify = self.run_skill("verify", "--shared-root", str(self.shared), "--json")
+        self.assertEqual(res_verify.returncode, 0, res_verify.stdout + res_verify.stderr)
+
+        # leave stages clearing shared_instructions when OpenBot is running.
+        res_leave = self.run_skill("leave", "--yes", "--shared-root", str(self.shared), "--json")
+        self.assertEqual(res_leave.returncode, 0, res_leave.stdout + res_leave.stderr)
+        self.assertEqual(json.loads(res_leave.stdout)["shared_instructions_cleanup"], "staged_clear")
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(FleetSyncSelftest)

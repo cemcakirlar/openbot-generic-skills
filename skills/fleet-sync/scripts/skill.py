@@ -58,11 +58,19 @@ from openbot_skillkit import (  # noqa: E402
     setup as setup_mod,
     uninstall as uninstall_mod,
 )
-from openbot_skillkit.integrations import openbot as openbot_api  # noqa: E402
+from openbot_skillkit.integrations import (  # noqa: E402
+    openbot as openbot_api,
+    openbot_settings,
+)
 
 import fleet_ops as ops  # noqa: E402
 
-_OP_ERRORS = (ops.FleetError, openbot_api.OpenBotError, git_ops.GitError)
+_OP_ERRORS = (
+    ops.FleetError,
+    openbot_api.OpenBotError,
+    openbot_settings.SettingsError,
+    git_ops.GitError,
+)
 
 
 def _exit_code(exc: Exception) -> int:
@@ -72,11 +80,11 @@ def _exit_code(exc: Exception) -> int:
 
 
 SLUG = "fleet-sync"
-VERSION = "2.3.1"
+VERSION = "2.4.0"
 SUMMARY = (
-    "Sync OpenBot host registration, 3-tier composed AGENTS.md directives, "
-    "skill-injected directives, and agent profile metadata (name, title, description) "
-    "with an openbot-fleet repository."
+    "Sync OpenBot host registration, layered shared_instructions/AGENTS.md directives, "
+    "OS-agnostic OpenBot host settings, skill-injected directives, and agent profile "
+    "metadata (name, title, description) with an openbot-fleet repository."
 )
 DEFAULTS: dict[str, Any] = {
     "fleet_repo_path": "",
@@ -97,7 +105,12 @@ COMMANDS = {
     "sync-skills": "explicit Server -> Fleet: mirror installed skills' directives/ templates into agents/<slug>/directives/50-skills/ (--dry-run, --prune)",
     "capture": "explicit Server -> Fleet: capture live agent directives and profile changes back to fleet (--dry-run)",
     "leave": "cleanly detach this host from fleet (strip fleet directives from live AGENTS.md, remove hosts/<host>/, clean skill data; dry-run unless --yes)",
-    "verify": "compare live host and agents against openbot-fleet; exit 3 on drift or missing setup",
+    "verify": "compare live host, agents, shared_instructions, and settings against openbot-fleet; exit 3 on drift or missing setup",
+    "settings-verify": "compare live OpenBot host settings and shared_instructions against openbot-fleet; exit 3 on drift",
+    "settings-apply": "apply or stage OS-agnostic OpenBot settings and shared_instructions (--mode preseed|stage|when-stopped; --dry-run)",
+    "settings-apply-staged": "validate and atomically apply staged settings with backup and quarantine (--dry-run)",
+    "settings-capture": "explicit Server -> Fleet: capture live host settings into hosts/<host>/settings.json (strips host-local IDs; --dry-run)",
+    "settings-rollback": "restore backed-up OpenBot settings files atomically (--backup ID|latest; --dry-run)",
     "uninstall": "list then remove only this skill's managed data folder (--dry-run | --yes)",
     "selftest": "run offline unit and end-to-end tests",
 }
@@ -187,6 +200,58 @@ def _matches_agent_filter(
     return target_agent in (slug, f"{slug}@{host}", aid, str(profile.get("name") or ""))
 
 
+def _staged_settings_dir(shared_root: str | None) -> pathlib.Path:
+    return paths.skill_root(SLUG, shared_root) / "staged-settings"
+
+
+def _compute_settings_state(
+    repo_dir: pathlib.Path,
+    host: str,
+    openbot_config: pathlib.Path,
+    *,
+    force_include_shared: bool = False,
+) -> dict[str, Any]:
+    host_dir = repo_dir / "hosts" / host
+    has_settings_source = (
+        (repo_dir / "settings" / "defaults.json").is_file()
+        or (repo_dir / "settings" / "about-user.md").is_file()
+        or (host_dir / "settings.json").is_file()
+        or (host_dir / "about-user.md").is_file()
+    )
+    shared_path = openbot_config / openbot_settings.SHARED_INSTRUCTIONS_FILE
+    effective = openbot_settings.load_effective_settings(repo_dir, host)
+    shared_payload, shared_meta = openbot_settings.compose_shared_instructions(repo_dir, host)
+    expected_sha = str(shared_meta["sha256"])
+    shared_applied = openbot_settings.is_shared_instructions_applied(openbot_config, expected_sha)
+    live_files = openbot_settings.read_live_settings_files(openbot_config) if openbot_config.exists() else {}
+    include_shared = force_include_shared or has_settings_source or shared_path.exists()
+    target_files = openbot_settings.render_target_files(
+        effective,
+        shared_payload if include_shared else None,
+        live_files,
+    )
+    changes = openbot_settings.diff_settings_files(target_files, live_files)
+    security_sensitive = sorted(
+        {
+            field
+            for item in changes
+            for field in (item.get("sensitive_fields") or [])
+        }
+    )
+    return {
+        "enabled": bool(has_settings_source or shared_path.exists()),
+        "effective_settings": effective,
+        "shared_payload": shared_payload,
+        "shared_meta": shared_meta,
+        "shared_applied": shared_applied,
+        "live_files": live_files,
+        "target_files": target_files,
+        "changes": changes,
+        "drift_count": len(changes),
+        "security_sensitive": security_sensitive,
+    }
+
+
 def _compute_drift(
     repo_dir: pathlib.Path,
     host: str,
@@ -210,8 +275,12 @@ def _compute_drift(
             "warnings": warnings,
             "items": [],
             "drift_count": 0,
+            "settings_state": None,
             "live_list": live_agents,
         }
+
+    settings_state = _compute_settings_state(repo_dir, host, openbot_config)
+    shrink_agents_md = bool(settings_state["shared_applied"])
 
     items: list[dict[str, Any]] = []
     drift_count = 0
@@ -226,9 +295,12 @@ def _compute_drift(
         matched_fleet_count += 1
         live = ops.match_live_agent(profile, slug, live_agents)
         mode = str(profile.get("agents_md_mode") or "composed")
-        expected_agents_md = ops.compose_agents_md(
-            fleet_text, host_directives, entry["agent_text"], mode=mode
-        )
+        if shrink_agents_md:
+            expected_agents_md = ops.compose_agents_md("", "", entry["agent_text"], mode=mode)
+        else:
+            expected_agents_md = ops.compose_agents_md(
+                fleet_text, host_directives, entry["agent_text"], mode=mode
+            )
         if live is None:
             drift_count += 1
             items.append(
@@ -293,6 +365,7 @@ def _compute_drift(
         "items": items,
         "untracked_live_agents": untracked,
         "drift_count": drift_count,
+        "settings_state": settings_state,
         "live_list": live_agents,
     }
 
@@ -726,13 +799,27 @@ def cmd_verify(args: argparse.Namespace) -> int:
         )
         return console.EXIT_DIFF
 
-    clean = bool(report["registered"]) and report["drift_count"] == 0
+    settings_state = report.get("settings_state")
+    settings_drift = int(settings_state["drift_count"]) if settings_state else 0
+    settings_summary = (
+        {
+            "enabled": bool(settings_state["enabled"]),
+            "drift_count": settings_drift,
+            "shared_instructions_applied": bool(settings_state["shared_applied"]),
+            "changed_files": [c["filename"] for c in settings_state["changes"]],
+            "security_sensitive": settings_state["security_sensitive"],
+        }
+        if settings_state
+        else None
+    )
+    clean = bool(report["registered"]) and report["drift_count"] == 0 and settings_drift == 0
     payload = {
         "ok": clean,
         "status": "verified" if clean else "not_verified",
         "host": host,
         "registered": report["registered"],
         "drift_count": report["drift_count"],
+        "settings": settings_summary,
         "items": _strip_internal(report["items"]),
         "untracked_live_agents": report.get("untracked_live_agents", []),
         "warnings": report["warnings"],
@@ -740,11 +827,20 @@ def cmd_verify(args: argparse.Namespace) -> int:
     if not report["registered"]:
         console.emit(args.json, payload, f"MISMATCH: host {host} is not registered in openbot-fleet")
         return console.EXIT_DIFF
-    if report["drift_count"] > 0:
-        lines = [f"MISMATCH: {report['drift_count']} agent(s) drifted on host {host}"]
-        for item in report["items"]:
-            if item["changes"]:
-                lines.append(f"  - {item['id']}: {', '.join(item['changes'])}")
+    if report["drift_count"] > 0 or settings_drift > 0:
+        lines: list[str] = []
+        if report["drift_count"] > 0:
+            lines.append(f"MISMATCH: {report['drift_count']} agent(s) drifted on host {host}")
+            for item in report["items"]:
+                if item["changes"]:
+                    lines.append(f"  - {item['id']}: {', '.join(item['changes'])}")
+        if settings_drift > 0 and settings_state is not None:
+            lines.append(
+                f"MISMATCH: {settings_drift} settings file(s) drifted on host {host} "
+                f"(restart required after stage)"
+            )
+            for item in settings_state["changes"]:
+                lines.append(f"  - {item['filename']} ({item['action']})")
         console.emit(args.json, payload, "\n".join(lines))
         return console.EXIT_DIFF
     console.emit(args.json, payload, f"verified: {host} ({report['fleet_agents']} agent(s) in sync)")
@@ -797,6 +893,8 @@ def cmd_gate(args: argparse.Namespace) -> int:
             {"id": i["id"], "status": i["status"], "changes": i["changes"]} for i in report["items"]
         ],
     }
+    settings_state = report.get("settings_state")
+    settings_drift = int(settings_state["drift_count"]) if settings_state else 0
     gates.run_gate(
         SLUG,
         "sync",
@@ -805,7 +903,11 @@ def cmd_gate(args: argparse.Namespace) -> int:
         force=args.force,
         read_only=args.dry_run,
         shared_root=args.shared_root,
-        detail={"host": host, "drift_count": report["drift_count"]},
+        detail={
+            "host": host,
+            "drift_count": report["drift_count"],
+            "settings_drift_count": settings_drift,
+        },
     )
     return console.EXIT_OK
 
@@ -911,7 +1013,7 @@ def cmd_register(args: argparse.Namespace) -> int:
                 f"{slug}@{host} ({rendered_len} > {openbot_api.MAX_AGENTS_MD_CHARS} chars)"
             )
 
-        profile_doc = {
+        profile_doc: dict[str, Any] = {
             "schema": 1,
             "slug": slug,
             "agent_id": agent["id"],
@@ -920,6 +1022,8 @@ def cmd_register(args: argparse.Namespace) -> int:
             "description": desc,
             "agents_md_mode": mode,
         }
+        if isinstance(agent.get("runtime"), dict):
+            profile_doc["runtime"] = agent["runtime"]
         planned_agents.append(
             {
                 "id": f"{slug}@{host}",
@@ -1495,7 +1599,7 @@ def cmd_capture(args: argparse.Namespace) -> int:
 
         name = str(live["name"]).strip()[: openbot_api.MAX_NAME_CHARS] or str(live["id"])[: openbot_api.MAX_NAME_CHARS]
         title = str(live["title"] or "").strip()[: openbot_api.MAX_TITLE_CHARS]
-        new_profile = {
+        new_profile: dict[str, Any] = {
             "schema": 1,
             "slug": slug,
             "agent_id": live["id"],
@@ -1504,6 +1608,9 @@ def cmd_capture(args: argparse.Namespace) -> int:
             "description": desc,
             "agents_md_mode": mode,
         }
+        runtime_snap = live.get("runtime") if isinstance(live.get("runtime"), dict) else profile.get("runtime")
+        if isinstance(runtime_snap, dict):
+            new_profile["runtime"] = runtime_snap
 
         if mode == "composed" and ops.normalize_text(upper) != ops.normalize_text(expected_upper):
             warnings.append(
@@ -1515,7 +1622,7 @@ def cmd_capture(args: argparse.Namespace) -> int:
             secret_findings.append(f"{slug}@{host}")
 
         changes: list[str] = []
-        for field in ("name", "title", "description", "agents_md_mode"):
+        for field in ("name", "title", "description", "agents_md_mode", "runtime"):
             if new_profile.get(field) != profile.get(field):
                 changes.append(field)
         if directives_changed:
@@ -1735,6 +1842,30 @@ def cmd_leave(args: argparse.Namespace) -> int:
         console.emit(args.json, {"ok": False, "error": str(exc), "warnings": warnings}, f"error: {exc}")
         return _exit_code(exc)
 
+    shared_clear_payload = {
+        openbot_settings.SHARED_INSTRUCTIONS_FILE: {
+            "version": 1,
+            "enabled": False,
+            "aboutUser": "",
+            "rules": "",
+        }
+    }
+    shared_clear_action = "absent"
+    if (openbot_config / openbot_settings.SHARED_INSTRUCTIONS_FILE).exists() or (
+        openbot_config / openbot_settings.APPLIED_MARKER_FILE
+    ).exists():
+        shared_clear_action = "would_clear" if dry_run else "staged_clear"
+        if not dry_run:
+            liveness = openbot_settings.detect_openbot_running(openbot_config)
+            if liveness["running"]:
+                openbot_settings.stage_settings(_staged_settings_dir(args.shared_root), shared_clear_payload)
+                warnings.append(
+                    "OpenBot is running; staged clearing openbot-server-shared-instructions-v1.json for next restart"
+                )
+            else:
+                openbot_settings.apply_settings_files(openbot_config, shared_clear_payload, backup=True)
+                shared_clear_action = "cleared"
+
     skill_existed = uninstall_entry["status"] != "absent"
     skill_removed = False
     if skill_existed and not dry_run:
@@ -1766,6 +1897,7 @@ def cmd_leave(args: argparse.Namespace) -> int:
         "dry_run": dry_run,
         "host": host,
         "keep_live_directives": bool(args.keep_live_directives),
+        "shared_instructions_cleanup": shared_clear_action,
         "agents": clean_agents,
         "fleet_host": {
             "path": str(host_dir),
@@ -1794,6 +1926,210 @@ def cmd_leave(args: argparse.Namespace) -> int:
     for warn in warnings:
         lines.append(f"  warn: {warn}")
     console.emit(args.json, payload, "\n".join(lines))
+    return console.EXIT_OK
+
+
+def cmd_settings_verify(args: argparse.Namespace) -> int:
+    cfg, err = _load_cfg(args.shared_root)
+    if err is not None:
+        msg = f"run setup first ({cfg.get('error')})"
+        console.emit(args.json, {"ok": False, "status": "not_verified", "error": msg}, f"MISMATCH: {msg}")
+        return console.EXIT_DIFF
+    try:
+        repo_dir, host, _, openbot_config = _resolve_context(cfg, args.shared_root)
+        if args.pull:
+            git_ops.git_pull_ff(repo_dir)
+        state = _compute_settings_state(repo_dir, host, openbot_config, force_include_shared=True)
+    except _OP_ERRORS as exc:
+        console.emit(args.json, {"ok": False, "status": "not_verified", "error": str(exc)}, f"MISMATCH: {exc}")
+        return console.EXIT_DIFF
+    clean = state["drift_count"] == 0
+    payload = {
+        "ok": clean,
+        "status": "verified" if clean else "drift",
+        "host": host,
+        "drift_count": state["drift_count"],
+        "shared_instructions_applied": state["shared_applied"],
+        "about_user_source": state["shared_meta"]["about_user_source"],
+        "about_user_utf16": state["shared_meta"]["about_user_utf16"],
+        "rules_utf16": state["shared_meta"]["rules_utf16"],
+        "security_sensitive": state["security_sensitive"],
+        "changes": state["changes"],
+    }
+    if clean:
+        console.emit(args.json, payload, f"verified settings: {host} (0 file(s) drifted)")
+        return console.EXIT_OK
+    lines = [f"MISMATCH: {state['drift_count']} settings file(s) drifted on {host}"]
+    for ch in state["changes"]:
+        flag = " [SECURITY-SENSITIVE]" if ch["security_sensitive"] else ""
+        lines.append(f"  - {ch['filename']}: {ch['action']}{flag}")
+    console.emit(args.json, payload, "\n".join(lines))
+    return console.EXIT_DIFF
+
+
+def cmd_settings_apply(args: argparse.Namespace) -> int:
+    cfg, err = _load_cfg(args.shared_root)
+    if err is not None:
+        msg = f"run setup first ({cfg.get('error')})"
+        console.emit(args.json, {"ok": False, "status": "not_configured", "ask": msg}, f"ASK: {msg}")
+        return err
+    try:
+        repo_dir, host, _, openbot_config = _resolve_context(cfg, args.shared_root)
+        if args.pull and not args.dry_run:
+            git_ops.git_pull_ff(repo_dir)
+        state = _compute_settings_state(repo_dir, host, openbot_config, force_include_shared=True)
+    except _OP_ERRORS as exc:
+        console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
+        return _exit_code(exc)
+
+    mode = args.mode
+    if mode == "stage":
+        try:
+            stage_res = openbot_settings.stage_settings(
+                _staged_settings_dir(args.shared_root),
+                state["target_files"],
+                shared_meta=state["shared_meta"],
+                dry_run=bool(args.dry_run),
+            )
+        except _OP_ERRORS as exc:
+            console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
+            return _exit_code(exc)
+        payload = {
+            "ok": True,
+            "mode": "stage",
+            "host": host,
+            "security_sensitive": state["security_sensitive"],
+            **stage_res,
+        }
+        prefix = "dry-run stage" if args.dry_run else "staged"
+        console.emit(
+            args.json,
+            payload,
+            f"{prefix}: {len(stage_res['files'])} file(s) -> {stage_res['stage_dir']}",
+        )
+        return console.EXIT_OK
+
+    if mode == "when-stopped" and not args.assume_stopped:
+        liveness = openbot_settings.detect_openbot_running(openbot_config)
+        if liveness["running"]:
+            msg = "OpenBot is running; stop OpenBot first or use --mode stage"
+            console.emit(
+                args.json,
+                {"ok": False, "status": "blocked", "reason": "openbot_running", "signals": liveness["signals"], "ask": msg},
+                f"ASK: {msg}",
+            )
+            return console.EXIT_NEEDS_INPUT
+
+    try:
+        res = openbot_settings.apply_settings_files(
+            openbot_config,
+            state["target_files"],
+            dry_run=bool(args.dry_run),
+            backup=(mode != "preseed"),
+        )
+    except _OP_ERRORS as exc:
+        console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
+        return _exit_code(exc)
+    payload = {
+        "ok": True,
+        "mode": mode,
+        "host": host,
+        "security_sensitive": state["security_sensitive"],
+        **res,
+    }
+    prefix = f"dry-run settings-apply ({mode})" if args.dry_run else f"settings-apply ({mode})"
+    console.emit(
+        args.json,
+        payload,
+        f"{prefix}: {host} changed={res['changed']} files={len(res['changes'])}",
+    )
+    return console.EXIT_OK
+
+
+def cmd_settings_apply_staged(args: argparse.Namespace) -> int:
+    cfg, err = _load_cfg(args.shared_root)
+    if err is not None:
+        msg = f"run setup first ({cfg.get('error')})"
+        console.emit(args.json, {"ok": False, "status": "not_configured", "ask": msg}, f"ASK: {msg}")
+        return err
+    try:
+        _, host, _, openbot_config = _resolve_context(cfg, args.shared_root)
+        res = openbot_settings.apply_staged_settings(
+            _staged_settings_dir(args.shared_root),
+            openbot_config,
+            dry_run=bool(args.dry_run),
+        )
+    except _OP_ERRORS as exc:
+        console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
+        return _exit_code(exc)
+    ok = res.get("status") != "failed" and res.get("status") != "invalid"
+    payload = {"ok": ok, "host": host, **res}
+    console.emit(args.json, payload, f"settings-apply-staged: {host} status={res.get('status')}")
+    return console.EXIT_OK if ok else console.EXIT_ERROR
+
+
+def cmd_settings_capture(args: argparse.Namespace) -> int:
+    cfg, err = _load_cfg(args.shared_root)
+    if err is not None:
+        msg = f"run setup first ({cfg.get('error')})"
+        console.emit(args.json, {"ok": False, "status": "not_configured", "ask": msg}, f"ASK: {msg}")
+        return err
+    try:
+        repo_dir, host, agents_root, openbot_config = _resolve_context(cfg, args.shared_root)
+        captured = openbot_settings.extract_capturable_settings(openbot_config)
+        target_path = repo_dir / "hosts" / host / "settings.json"
+        openbot_settings.reject_symlink_chain(target_path, stop_at=repo_dir)
+        commit_result = None
+        if not args.dry_run:
+            files.atomic_write_json(target_path, captured, private=False)
+            ops.run_fleet_check(repo_dir)
+            if args.commit:
+                commit_result = _commit_host_changes(
+                    repo_dir,
+                    host,
+                    f"fleet: capture settings for {host}",
+                    cfg=cfg,
+                    git_name=args.git_name,
+                    git_email=args.git_email,
+                    trailers=args.trailer,
+                    agents_root=agents_root,
+                    openbot_config=openbot_config,
+                )
+    except _OP_ERRORS as exc:
+        console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
+        return _exit_code(exc)
+    payload = {
+        "ok": True,
+        "dry_run": bool(args.dry_run),
+        "host": host,
+        "path": str(target_path),
+        "settings": captured,
+        "commit": commit_result,
+    }
+    label = "dry-run settings-capture" if args.dry_run else "settings-capture"
+    console.emit(args.json, payload, f"{label}: {host} -> {target_path}")
+    return console.EXIT_OK
+
+
+def cmd_settings_rollback(args: argparse.Namespace) -> int:
+    cfg, err = _load_cfg(args.shared_root)
+    if err is not None:
+        msg = f"run setup first ({cfg.get('error')})"
+        console.emit(args.json, {"ok": False, "status": "not_configured", "ask": msg}, f"ASK: {msg}")
+        return err
+    try:
+        _, host, _, openbot_config = _resolve_context(cfg, args.shared_root)
+        res = openbot_settings.rollback_settings(
+            openbot_config,
+            backup_id=args.backup or "latest",
+            dry_run=bool(args.dry_run),
+        )
+    except _OP_ERRORS as exc:
+        console.emit(args.json, {"ok": False, "error": str(exc)}, f"error: {exc}")
+        return _exit_code(exc)
+    payload = {"ok": True, "host": host, **res}
+    label = "dry-run settings-rollback" if args.dry_run else "settings-rollback"
+    console.emit(args.json, payload, f"{label}: {host} backup={res['backup_id']} files={len(res['files'])}")
     return console.EXIT_OK
 
 
@@ -1935,6 +2271,39 @@ def build_parser() -> argparse.ArgumentParser:
     p_cap.add_argument("--trailer", action="append", default=[], help="optional commit trailer line (repeatable)")
     p_cap.add_argument("--dry-run", action="store_true")
     p_cap.set_defaults(func=cmd_capture)
+
+    p_sv = sub.add_parser("settings-verify", help=COMMANDS["settings-verify"])
+    add_common(p_sv)
+    p_sv.add_argument("--pull", action="store_true")
+    p_sv.set_defaults(func=cmd_settings_verify)
+
+    p_sa = sub.add_parser("settings-apply", help=COMMANDS["settings-apply"])
+    add_common(p_sa)
+    p_sa.add_argument("--mode", choices=("preseed", "stage", "when-stopped"), default="stage")
+    p_sa.add_argument("--pull", action="store_true")
+    p_sa.add_argument("--assume-stopped", action="store_true")
+    p_sa.add_argument("--dry-run", action="store_true")
+    p_sa.set_defaults(func=cmd_settings_apply)
+
+    p_sas = sub.add_parser("settings-apply-staged", help=COMMANDS["settings-apply-staged"])
+    add_common(p_sas)
+    p_sas.add_argument("--dry-run", action="store_true")
+    p_sas.set_defaults(func=cmd_settings_apply_staged)
+
+    p_sc = sub.add_parser("settings-capture", help=COMMANDS["settings-capture"])
+    add_common(p_sc)
+    p_sc.add_argument("--commit", action="store_true")
+    p_sc.add_argument("--git-name", default="")
+    p_sc.add_argument("--git-email", default="")
+    p_sc.add_argument("--trailer", action="append", default=[], help="optional commit trailer line (repeatable)")
+    p_sc.add_argument("--dry-run", action="store_true")
+    p_sc.set_defaults(func=cmd_settings_capture)
+
+    p_sr = sub.add_parser("settings-rollback", help=COMMANDS["settings-rollback"])
+    add_common(p_sr)
+    p_sr.add_argument("--backup", default="latest")
+    p_sr.add_argument("--dry-run", action="store_true")
+    p_sr.set_defaults(func=cmd_settings_rollback)
 
     p_un = sub.add_parser("uninstall", help=COMMANDS["uninstall"])
     add_common(p_un)

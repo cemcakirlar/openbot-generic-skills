@@ -10,6 +10,16 @@ releases for now.
 ## [Unreleased]
 
 ### Added
+- **`fleet-sync` `2.4.0` (OS-agnostic settings & `shared_instructions` integration)**:
+  added `settings-verify`, `settings-apply` (`preseed`/`stage`/`when-stopped`),
+  `settings-apply-staged`, `settings-capture` (strips `autoApproveOverrides`),
+  and `settings-rollback`; wired `directives.compose_layered_directives`
+  overrides; added transition-safe `apply` (shrinks `AGENTS.md` only after the
+  applied `shared_instructions` marker matches); captured read-only `runtime`
+  (`provider`, `model`, `reasoning_effort`, excluding `providerAccountId`) on
+  `register`/`capture` without treating it as drift on `verify`; updated
+  `leave` to clear (or stage-clear) `openbot-server-shared-instructions-v1.json`;
+  and prevented `gate` from waking agents for restart-only settings drift.
 - **OS-agnostic OpenBot settings & layered directives (`openbot_skillkit` `1.8.0`)**:
   added `directives.compose_layered_directives` (`enabled: false` ignored as
   before; only enabled files participate in POSIX relative-path overrides, empty
