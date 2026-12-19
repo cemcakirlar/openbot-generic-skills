@@ -70,7 +70,7 @@ RUN printf '%s\n' \
   '  python3 /usr/local/lib/openbot-fleet/apply_staged.py \' \
   '    --stage-dir /data/OpenBot/Shared/openbot-config/skills/fleet-sync/staged-settings \' \
   '    --openbot-config /data/.config/OpenBot \' \
-  '    || echo "[warn] apply_staged failed; continuing boot" >&2' \
+  '    || echo "[warn] apply_staged skipped; continuing boot" >&2' \
   'fi' \
   '(' \
   '  for i in $(seq 1 60); do' \
