@@ -21,6 +21,7 @@ from .. import files, net, sqlite_ro
 
 SAFE_AGENT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md")
+_API_REDACTION_RE = re.compile(r"\[redacted(?:-[a-z0-9-]+)?\]", re.IGNORECASE)
 MAX_NAME_CHARS = 80
 MAX_TITLE_CHARS = 120
 MAX_DESCRIPTION_CHARS = 2000
@@ -341,9 +342,15 @@ def _read_agent_instructions(
         try:
             api_text, file_name = api_get_instructions(conn, aid)
             if api_text is not None:
-                instructions_text = api_text
                 if file_name in INSTRUCTION_FILES:
                     instructions_path = ws / file_name
+                if _API_REDACTION_RE.search(api_text) and instructions_path.is_file() and not instructions_path.is_symlink():
+                    try:
+                        instructions_text = instructions_path.read_text(encoding="utf-8")
+                    except OSError:
+                        instructions_text = api_text
+                else:
+                    instructions_text = api_text
         except net.NetError:
             instructions_text = None
     if instructions_text is None and instructions_path.is_file():

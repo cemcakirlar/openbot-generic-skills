@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -119,6 +120,13 @@ def start_fake_api(state: FakeOpenBotState, token: str) -> tuple[ThreadingHTTPSe
                     self._send_json(200, {"fileName": "AGENTS.md", "exists": False, "text": ""})
                     return
                 text = fpath.read_text(encoding="utf-8")
+                if getattr(state, "redact_api_instructions", False):
+                    text = re.sub(
+                        r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}",
+                        "[redacted-email]",
+                        text,
+                        flags=re.IGNORECASE,
+                    )
                 self._send_json(200, {"fileName": fname, "exists": True, "text": text})
                 return
             self._send_json(404, {"error": "not found"})
@@ -1137,6 +1145,46 @@ class FleetSyncSelftest(unittest.TestCase):
 
         res_verify = self.run_skill("verify", "--shared-root", str(self.shared), "--json")
         self.assertEqual(res_verify.returncode, 0, res_verify.stdout + res_verify.stderr)
+
+    def test_verify_ignores_api_redacted_email_masks(self) -> None:
+        # Fleet directive contains an example email; fake API redacts emails like OpenBot does.
+        (self.fleet_repo / "directives" / "60-git-identity.md").write_text(
+            "---\nenabled: true\nreason: \"\"\n---\n\n"
+            "# Git Identity\n"
+            "- Example: `Alice <alice@alpha-host.example.test>`.\n",
+            encoding="utf-8",
+        )
+        self.state.redact_api_instructions = True  # type: ignore[attr-defined]
+
+        res_setup = self.run_skill(
+            "setup",
+            "--fleet-repo-path", str(self.fleet_repo),
+            "--host", "alpha-host",
+            "--agents-root", str(self.agents_root),
+            "--openbot-config", str(self.openbot_config),
+            "--shared-root", str(self.shared),
+            "--json",
+        )
+        self.assertEqual(res_setup.returncode, 0, res_setup.stdout + res_setup.stderr)
+
+        res_reg = self.run_skill("register", "--shared-root", str(self.shared), "--json")
+        self.assertEqual(res_reg.returncode, 0, res_reg.stdout + res_reg.stderr)
+
+        res_apply = self.run_skill("apply", "--shared-root", str(self.shared), "--json")
+        self.assertEqual(res_apply.returncode, 0, res_apply.stdout + res_apply.stderr)
+
+        # Even with API email redaction enabled, verify must report 0 drift.
+        res_verify = self.run_skill("verify", "--shared-root", str(self.shared), "--json")
+        self.assertEqual(res_verify.returncode, 0, res_verify.stdout + res_verify.stderr)
+        self.assertEqual(json.loads(res_verify.stdout)["drift_count"], 0)
+
+        # Real instruction change on disk must still be detected as drift (exit 3).
+        alice_md = pathlib.Path(self.state.agents["agent-alpha01"]["workspacePath"]) / "AGENTS.md"
+        alice_md.write_text(alice_md.read_text(encoding="utf-8") + "\nExtra line.\n", encoding="utf-8")
+        res_drift = self.run_skill("verify", "--shared-root", str(self.shared), "--json")
+        self.assertEqual(res_drift.returncode, 3, res_drift.stdout + res_drift.stderr)
+        alice_item = next(i for i in json.loads(res_drift.stdout)["items"] if i["slug"] == "alice")
+        self.assertIn("AGENTS.md", alice_item["changes"])
 
 
 if __name__ == "__main__":

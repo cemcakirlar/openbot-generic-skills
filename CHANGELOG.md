@@ -64,6 +64,14 @@ releases for now.
   `python bootstrap.py selftest` across `ubuntu-latest`, `windows-latest`, and
   `macos-latest`.
 
+### Fixed
+- **Redacted API instructions false drift (`openbot_skillkit` `1.5.1`, Fixes
+  #13)**: `_read_agent_instructions` in `integrations.openbot` now falls back to
+  the non-symlink workspace `AGENTS.md`/`CLAUDE.md` file when OpenBot's Local
+  Scripts API returns secret/email redaction masks such as `[redacted-email]` or
+  `[redacted]`, preventing false `AGENTS.md` drift on `fleet-sync verify` and
+  avoiding capturing masked text into `openbot-fleet`.
+
 ### Changed
 - **Shared-lib extraction & bootstrap sync (`openbot_skillkit` `1.3.0`)**:
   extracted generic security, Git, OpenBot API/DB, host-probe/`slugify`,
